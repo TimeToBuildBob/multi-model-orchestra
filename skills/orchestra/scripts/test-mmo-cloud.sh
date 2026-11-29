@@ -210,5 +210,41 @@ if grep -q "^cursor .*absent" "$T/out"; then ok "list shows a missing key"; else
 
 if ! grep -q "$KEY" "$T/all" && ! grep -rq "$KEY" "$T"/state.json; then ok "the key never appears in output or state"; else bad "the key never appears in output or state"; fi
 
+# ---- MMO_KEYS_FILE scoped loading & precedence
+newstate
+routes '{"POST /v3/organizations/org-from-file/sessions": [{"code": 200, "body": {"session_id": "devin-f1"}}]}'
+printf 'DEVIN_API_KEY=%s\nDEVIN_ORG_ID=org-from-file\nCURSOR_API_KEY=cursor-secret-999\n' "$KEY" > "$T/cloudkeys.env"
+( unset DEVIN_API_KEY DEVIN_ORG_ID CURSOR_API_KEY
+  export MMO_KEYS_FILE="$T/cloudkeys.env"
+  mc list
+  grep -q "^devin .*ok" "$T/out" && grep -q "^cursor .*ok" "$T/out"
+) && ok "list reads keys from MMO_KEYS_FILE" || bad "list reads keys from MMO_KEYS_FILE"
+( unset DEVIN_API_KEY DEVIN_ORG_ID CURSOR_API_KEY
+  export MMO_KEYS_FILE="$T/cloudkeys.env"
+  mc start devin --brief "$T/brief" --repo acme/app --cap 5 --state "$T/state.json"
+) && grep -q "status=started id=devin-f1" "$T/out" && grep -q "Bearer $KEY" "$T/reqs.log" \
+  && ! grep -q "cursor-secret-999" "$T/out" "$T/err" "$T/state.json" "$T/reqs.log" \
+  && ok "MMO_KEYS_FILE loads devin keys without leaking cursor key" || bad "MMO_KEYS_FILE scoped loading"
+newstate
+routes "{\"POST $DEV\": [{\"code\": 200, \"body\": {\"session_id\": \"devin-env\"}}]}"
+( export MMO_KEYS_FILE="$T/cloudkeys.env"
+  mc start devin --brief "$T/brief" --repo acme/app --cap 5 --state "$T/state.json"
+) && grep -q "id=devin-env" "$T/out" && ok "env vars take precedence over MMO_KEYS_FILE" || bad "env var precedence"
+
+# ---- secret scanner in cmd_start
+newstate; routes '{}'
+printf 'Line one\napi_key = "sk-cloud-secret-0123456789abcdef"\n' > "$T/secbrief"
+mc start devin --brief "$T/secbrief" --repo acme/app --cap 5 --state "$T/state.json"
+if [ $? -eq 2 ] && grep -q "line 2" "$T/err" && ! grep -q "0123456789abcdef" "$T/err" && [ ! -s "$T/reqs.log" ]; then
+  ok "cmd_start refuses brief with secret (exit 2, no value leaked)"; else bad "cmd_start secret refusal"; fi
+routes "{\"POST $DEV\": [{\"code\": 200, \"body\": {\"session_id\": \"devin-allow\"}}]}"
+mc start devin --brief "$T/secbrief" --repo acme/app --cap 5 --state "$T/state.json" --allow-secrets
+if [ $? -eq 0 ] && grep -q "id=devin-allow" "$T/out"; then ok "--allow-secrets allows secret brief"; else bad "--allow-secrets"; fi
+newstate
+echo "Refactor AbstractAuthenticationTokenFactory." > "$T/camelbrief"
+routes "{\"POST $DEV\": [{\"code\": 200, \"body\": {\"session_id\": \"devin-camel\"}}]}"
+mc start devin --brief "$T/camelbrief" --repo acme/app --cap 5 --state "$T/state.json"
+if [ $? -eq 0 ] && grep -q "id=devin-camel" "$T/out"; then ok "CamelCase class name is not flagged as secret"; else bad "CamelCase false positive"; fi
+
 echo "$passed passed"
 exit $fail

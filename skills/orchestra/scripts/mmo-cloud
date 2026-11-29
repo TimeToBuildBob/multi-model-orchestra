@@ -3,7 +3,7 @@
 # EXPERIMENTAL: written from vendor docs, never run against real accounts (docs/lanes/cloud.md).
 #
 #   mmo-cloud list                                  which agents have their keys set (offline)
-#   mmo-cloud start <agent> --brief FILE --repo OWNER/NAME [--base BRANCH] [--cap N] --state FILE
+#   mmo-cloud start <agent> --brief FILE --repo OWNER/NAME [--base BRANCH] [--cap N] --state FILE [--allow-secrets]
 #   mmo-cloud status --state FILE                   one poll, one header line
 #   mmo-cloud wait   --state FILE -t SECONDS [--every SECONDS]   poll until terminal or timeout
 #   mmo-cloud result --state FILE                   PR URL and branch, if any; never merges
@@ -21,7 +21,7 @@
 # Exit codes: 0 ok (or still queued/running for status) | 2 usage | 3 failed, cancelled or expired
 #             4 timeout (wait only; the remote run keeps going) | 5 no PR or branch yet (result)
 #             6 limit or no credit | 7 auth or missing key | 10 waiting for a person
-# Keys come from environment variables only and are never printed or written to the state file.
+# Keys come from environment variables or ~/.config/mmo/keys.env ($MMO_KEYS_FILE) and are never printed or written to the state file.
 # Base URLs can be pointed elsewhere (tests): MMO_DEVIN_BASE, MMO_CURSOR_BASE, MMO_COPILOT_BASE.
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

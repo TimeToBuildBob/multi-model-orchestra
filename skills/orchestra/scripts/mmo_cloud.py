@@ -13,6 +13,13 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+
+import mmo_keys  # noqa: E402
+import mmo_secret  # noqa: E402
+
 CHECKED = "docs-2026-11-28"
 EXIT = {"ok": 0, "usage": 2, "failed": 3, "timeout": 4, "empty": 5, "limit": 6, "auth": 7,
         "waiting": 10}
@@ -73,10 +80,48 @@ def header(agent, status, **kw):
     print("<!-- mmo-cloud %s -->" % " ".join(parts))
 
 
+_WARNED_KEY_FILES = set()
+
+
+def keys_file():
+    home = os.environ.get("HOME") or os.path.expanduser("~")
+    return os.environ.get("MMO_KEYS_FILE") or os.path.join(home, ".config", "mmo", "keys.env")
+
+
+def load_file_keys(agent):
+    """Read agent-scoped keys from keys.env without leaking other agents' keys."""
+    path = keys_file()
+    if not path or not os.path.isfile(path):
+        return {}
+    try:
+        parsed = mmo_keys.parse_file(path)
+    except mmo_keys.KeyFileError:
+        if path not in _WARNED_KEY_FILES:
+            _WARNED_KEY_FILES.add(path)
+            sys.stderr.write("mmo-cloud: warning: could not load key file %s (syntax error?)\n" % path)
+        return {}
+    except OSError:
+        return {}
+    return mmo_keys.filter_keys(parsed, AGENTS[agent]["keys"])
+
+
+def load_agent_keys(agent):
+    """Populate missing AGENTS[agent]['keys'] into os.environ (existing env vars win)."""
+    want = AGENTS[agent]["keys"]
+    missing = [k for k in want if not os.environ.get(k)]
+    if not missing:
+        return
+    loaded = load_file_keys(agent)
+    for k in missing:
+        if loaded.get(k) and not os.environ.get(k):
+            os.environ[k] = loaded[k]
+
+
 def need_keys(agent):
+    load_agent_keys(agent)
     missing = [k for k in AGENTS[agent]["keys"] if not os.environ.get(k)]
     if missing:
-        raise Stop("auth", 7, "%s is not set (keys come from the environment only)" % ", ".join(missing))
+        raise Stop("auth", 7, "%s is not set (set env vars or %s)" % (", ".join(missing), keys_file()))
 
 
 def base(agent):
@@ -312,10 +357,15 @@ def now():
 
 # ---------------------------------------------------------------- commands
 
-def parse(argv, spec):
+def parse(argv, spec, flags=None):
     out, i = {}, 0
+    flags = flags or {}
     while i < len(argv):
         a = argv[i]
+        if a in flags:
+            out[flags[a]] = True
+            i += 1
+            continue
         if a not in spec:
             usage("unknown option: %s" % a)
         if i + 1 >= len(argv):
@@ -328,7 +378,8 @@ def parse(argv, spec):
 def cmd_list(_argv):
     print("%-9s %-6s %-12s %-7s %-16s %s" % ("AGENT", "KEY", "CAP", "CANCEL", "CHECKED", "NEEDS"))
     for a, d in AGENTS.items():
-        have = "ok" if all(os.environ.get(k) for k in d["keys"]) else "absent"
+        loaded = {} if all(os.environ.get(k) for k in d["keys"]) else load_file_keys(a)
+        have = "ok" if all(os.environ.get(k) or loaded.get(k) for k in d["keys"]) else "absent"
         cap = "acu (--cap)" if d["cap"] else "none"
         print("%-9s %-6s %-12s %-7s %-16s %s" % (a, have, cap, "yes" if d["cancel"] else "no",
                                                 CHECKED, " ".join(d["keys"])))
@@ -338,12 +389,12 @@ def cmd_list(_argv):
 
 def cmd_start(argv):
     if not argv:
-        usage("start <agent> --brief FILE --repo OWNER/NAME [--base BRANCH] [--cap N] --state FILE")
+        usage("start <agent> --brief FILE --repo OWNER/NAME [--base BRANCH] [--cap N] --state FILE [--allow-secrets]")
     agent = argv[0]
     if agent not in AGENTS:
         usage("unknown agent: %s (known: %s)" % (agent, ", ".join(AGENTS)))
     o = parse(argv[1:], {"--brief": "brief", "--repo": "repo", "--base": "base", "--cap": "cap",
-                         "--state": "state"})
+                         "--state": "state"}, flags={"--allow-secrets": "allow_secrets"})
     for k in ("brief", "repo", "state"):
         if not o.get(k):
             usage("--%s is required" % k)
@@ -358,6 +409,14 @@ def cmd_start(argv):
         usage("cannot read brief: %s" % e)
     if not brief.strip():
         usage("--brief must name a non-empty file")
+    if not o.get("allow_secrets") and os.environ.get("MMO_ALLOW_SECRETS") != "1":
+        findings = mmo_secret.scan_text(brief)
+        if findings:
+            detail = "; ".join("line %d (%s)" % (ln, lbl) for ln, lbl in findings[:5])
+            if len(findings) > 5:
+                detail += "; ..."
+            usage("%s looks like it contains a secret (%s); refused. Pass --allow-secrets or MMO_ALLOW_SECRETS=1 to override."
+                  % (os.path.basename(o["brief"]), detail))
     d, cap = AGENTS[agent], None
     if d["cap"]:
         if not o.get("cap"):

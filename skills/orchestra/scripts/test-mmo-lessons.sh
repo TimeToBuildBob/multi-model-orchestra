@@ -77,6 +77,7 @@ expect "email refused" 2 -- add --lane '*' --text "mail me at someone@example.co
 expect "windows home path refused" 2 -- add --lane '*' --text 'see C:\Users\bob\x' --check "$T/pass"
 expect "unix home path refused" 2 -- add --lane '*' --text "see /home/bob/x" --check "$T/pass"
 expect "mac home path refused" 2 -- add --lane '*' --text "see /Users/bob/x" --check "$T/pass"
+expect "CamelCase 32+ alpha identifier accepted" 0 -- add --lane '*' --text "check AbstractAuthenticationTokenFactory first" --check "$T/pass"
 
 rm -f "$MMO_LESSONS"
 L add --lane opencode --text "one" --check "$T/pass" >/dev/null

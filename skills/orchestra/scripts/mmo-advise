@@ -150,9 +150,23 @@ bargs=(--state "$STATE" --session "$SESSION" --budget "$BUDGET" --budget-chars "
 
 log() { # status, verdict, seconds
   [ -n "${MMO_LOG:-}" ] || return 0
-  mkdir -p "$(dirname "$MMO_LOG")" 2>/dev/null
-  printf '{"ts":"%s","kind":"advise","moment":"%s","lane":"%s","status":"%s","verdict":"%s","seconds":%s,"session":"%s","task":"%s"}\n' \
-    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$MOMENT" "$LANE" "$1" "$2" "$3" "$SESSION" "${MMO_TASK:-}" >> "$MMO_LOG"
+  mkdir -p "$(dirname "$MMO_LOG")" 2>/dev/null || true
+  if [ -f "$HERE/mmo_log.py" ]; then
+    "$PY" "$HERE/mmo_log.py" "$MMO_LOG" \
+      --str kind=advise --str "moment=$MOMENT" --str "lane=$LANE" \
+      --str "status=$1" --str "verdict=$2" --int "seconds=$3" \
+      --str "session=$SESSION" --str "task=${MMO_TASK:-}" 2>/dev/null || true
+  else
+    "$PY" - "$MMO_LOG" "$MOMENT" "$LANE" "$1" "$2" "$3" "$SESSION" "${MMO_TASK:-}" <<'PYLOG' 2>/dev/null || true
+import datetime, json, sys
+path, mom, lane, st, verd, secs, sess, task = sys.argv[1:9]
+obj = {"ts": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+       "kind": "advise", "moment": mom, "lane": lane, "status": st,
+       "verdict": verd, "seconds": int(secs), "session": sess, "task": task}
+with open(path, "a", encoding="utf-8", newline="\n") as f:
+    f.write(json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n")
+PYLOG
+  fi
 }
 write_out() { # status, exit, seconds, verdict, trimmed, body file
   [ -n "$OUT" ] || return 0

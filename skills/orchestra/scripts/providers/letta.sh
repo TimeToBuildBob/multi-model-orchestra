@@ -7,6 +7,7 @@ LANE_EXTRACT=field:result  # --output-format json: one object, the answer is "re
 LANE_VERIFIED=docs-0.34.72
 LANE_NOTE="npm install -g @letta-ai/letta-code and sign in once by running letta; the docs read did not name the API key variable"
 LANE_PROMPT=stdin          # echo "..." | letta -p is documented
+LANE_KEYS="LETTA_API_KEY"
 lane_cmd() {
   # --ephemeral: no agent, memory or MemFS is created or resumed, so lanes do not share state.
   CMD=(letta -p --ephemeral --output-format json)

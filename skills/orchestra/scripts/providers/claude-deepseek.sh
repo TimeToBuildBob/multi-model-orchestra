@@ -6,6 +6,7 @@ LANE_DEFAULT_MODEL=deepseek-v4-pro
 LANE_FAMILY=deepseek
 LANE_VERIFIED=docs         # the claude lane it builds on is run; this endpoint was not
 LANE_NOTE="set DEEPSEEK_API_KEY; Claude Code runs on DeepSeek, which Anthropic does not support"
+LANE_KEYS="DEEPSEEK_API_KEY"
 lane_ready() { [ -n "${DEEPSEEK_API_KEY:-}" ]; }
 lane_env() {
   [ -n "${DEEPSEEK_API_KEY:-}" ] || { echo "no API key: set DEEPSEEK_API_KEY" >&2; exit 1; }

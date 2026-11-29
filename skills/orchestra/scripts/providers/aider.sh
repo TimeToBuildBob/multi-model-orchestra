@@ -7,6 +7,7 @@ LANE_RO=throwaway          # --chat-mode ask never edits, but aider has no sandb
 LANE_EXTRACT=aider
 LANE_VERIFIED=docs-0.86.2
 LANE_NOTE="pip install aider-chat (or aider-install) and set the provider API key env var"
+LANE_KEYS="${MMO_BYOP_KEYS:-*}"
 lane_cmd() {
   local pf="$PROMPT_FILE.aider"
   { cat "$PROMPT_FILE"; printf '\n\nFormat: put the line MMO-ANSWER-BEGIN on its own line before your final answer and the line MMO-ANSWER-END on its own line after it.\n'; } > "$pf"

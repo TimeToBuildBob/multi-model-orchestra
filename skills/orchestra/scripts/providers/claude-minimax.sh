@@ -7,6 +7,7 @@ LANE_DEFAULT_MODEL=MiniMax-M3.1-Flash
 LANE_FAMILY=any
 LANE_VERIFIED=docs         # the claude lane it builds on is run; this endpoint was not
 LANE_NOTE="set MINIMAX_API_KEY; Claude Code runs on MiniMax, which Anthropic does not support"
+LANE_KEYS="MINIMAX_API_KEY"
 lane_ready() { [ -n "${MINIMAX_API_KEY:-}" ]; }
 lane_env() {
   [ -n "${MINIMAX_API_KEY:-}" ] || { echo "no API key: set MINIMAX_API_KEY" >&2; exit 1; }

@@ -7,6 +7,7 @@ LANE_EXTRACT=text          # text is the default output; the field of the json a
 LANE_VERIFIED=docs-1.1.101
 LANE_NOTE="npm install -g @qoder-ai/qodercli; run qoder once to sign in, or set QODER_PERSONAL_ACCESS_TOKEN for scripts"
 LANE_PROMPT=stdin          # echo "..." | qoder -p is documented
+LANE_KEYS="QODER_PERSONAL_ACCESS_TOKEN"
 lane_cmd() {
   CMD=(qoder -p --cwd "$RUNDIR")
   [ -n "$MODEL" ] && CMD+=(--model "$MODEL")

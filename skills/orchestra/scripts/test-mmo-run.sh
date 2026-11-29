@@ -25,7 +25,8 @@ fake grok 'case "${FAKE_MODE:-ok}" in
   edit) echo changed > lane-file.txt; echo "{\"text\": \"DONE\"}" ;;
   commit) echo c > c.txt; git add c.txt; git -c user.email=l@example.com -c user.name=lane commit -qm lane; echo "{\"text\": \"DONE\"}" ;;
   args) printf "%s\n" "$@" > "$FAKE_ARGS"; echo "{\"text\": \"ok\"}" ;;
-  keycheck) if [ -n "${MMO_TEST_KEY:-}" ]; then k=present; else k=absent; fi; echo "{\"text\": \"KEY=$k\"}" ;;
+  keycheck) x=absent; o=absent; [ -n "${XAI_API_KEY:-}" ] && x=present; [ -n "${OPENAI_API_KEY:-}" ] && o=present; echo "{\"text\": \"XAI=$x OPENAI=$o\"}" ;;
+  sigkill) kill -9 $$ ;;
   loop) i=0; while [ $i -lt 6 ]; do i=$((i+1)); echo "{\"type\":\"tool_call\",\"name\":\"read\",\"input\":{\"path\":\"a\"},\"id\":$i,\"ts\":$i}"; done; sleep 60 ;;
   alt) i=0; while [ $i -lt 6 ]; do i=$((i+1)); echo "{\"type\":\"tool_call\",\"name\":\"read\",\"input\":{\"path\":\"a\"},\"id\":$i}"; echo "{\"type\":\"tool_call\",\"name\":\"read\",\"input\":{\"path\":\"b\"},\"id\":$i}"; done; sleep 60 ;;
   texts) i=0; while [ $i -lt 6 ]; do i=$((i+1)); echo "{\"type\":\"text\",\"text\":\"thinking\",\"id\":$i}"; done; sleep 60 ;;
@@ -91,22 +92,47 @@ listing="$(PATH="$T/bin:$PATH" bash "$HERE/mmo-run" --list)"
 if printf '%s
 ' "$listing" | grep -q "^grok "; then ok "--list"; else bad "--list"; fi
 
-# --- key file: every lane sees the keys, the out file never holds the value ---
-printf 'MMO_TEST_KEY=sk-fake-VALUE-9876
-OTHER=x
+# --- key file: per-lane key isolation, no shell execution, safe warnings ---
+printf '# comment line
+export XAI_API_KEY="sk-fake-VALUE-9876"
+OPENAI_API_KEY='\''sk-openai-OTHER-1234'\''
 ' > "$T/keys.env"
-MMO_KEYS_FILE="$T/keys.env" FAKE_MODE=keycheck run grok --brief "$T/brief" -C "$T/main"
-if [ $? -eq 0 ] && sed -n 2p "$T/out" | grep -q "^KEY=present" && ! grep -q "sk-fake-VALUE" "$T/out" "$T/log"; then ok "a lane sees a key from the key file"; else bad "a lane sees a key from the key file"; fi
-FAKE_MODE=keycheck run grok --brief "$T/brief" -C "$T/main"
-if sed -n 2p "$T/out" | grep -q "^KEY=absent"; then ok "no key file, no key"; else bad "no key file, no key"; fi
+( unset XAI_API_KEY OPENAI_API_KEY
+  MMO_KEYS_FILE="$T/keys.env" FAKE_MODE=keycheck run grok --brief "$T/brief" -C "$T/main"; rc=$?
+  [ $rc -eq 0 ] && sed -n 2p "$T/out" | grep -qx "XAI=present OPENAI=absent" && ! grep -q "sk-fake-VALUE\|sk-openai-OTHER" "$T/out" "$T/log"
+) && ok "grok gets XAI_API_KEY and NOT OPENAI_API_KEY" || bad "grok key isolation"
+( unset XAI_API_KEY OPENAI_API_KEY
+  MMO_KEYS_ALL=1 MMO_KEYS_FILE="$T/keys.env" FAKE_MODE=keycheck run grok --brief "$T/brief" -C "$T/main"; rc=$?
+  [ $rc -eq 0 ] && sed -n 2p "$T/out" | grep -qx "XAI=present OPENAI=present"
+) && ok "MMO_KEYS_ALL=1 loads all keys" || bad "MMO_KEYS_ALL=1 override"
+# api lane resolves only the selected endpoint's key from MODEL prefix
+cat > "$T/epkeys.env" <<'EOF'
+OPENROUTER_API_KEY=or-secret-1
+OPENAI_API_KEY=oa-secret-2
+EOF
+( unset OPENROUTER_API_KEY OPENAI_API_KEY
+  ep_got="$(bash -c 'HERE="'"$HERE"'"; PROVDIR="'"$HERE"'/providers"; PY="'"$PY"'"; MODEL=openrouter:x; MMO_KEYS_FILE="'"$T"'/epkeys.env"; . "'"$HERE"'/providers/api.sh"; lane_model; eval "$(set -f; "$PY" "$HERE/mmo_keys.py" export "$MMO_KEYS_FILE" --if-unset $LANE_KEYS)"; echo "OR=${OPENROUTER_API_KEY:-absent} OA=${OPENAI_API_KEY:-absent}"')"
+  [ "$ep_got" = "OR=or-secret-1 OA=absent" ]
+) && ok "api.sh loads only OPENROUTER_API_KEY for openrouter:*" || bad "api.sh endpoint key isolation"
+( unset XAI_API_KEY OPENAI_API_KEY
+  FAKE_MODE=keycheck run grok --brief "$T/brief" -C "$T/main"
+  sed -n 2p "$T/out" | grep -qx "XAI=absent OPENAI=absent"
+) && ok "no key file, no key" || bad "no key file, no key"
 MMO_KEYS_FILE="$T/keys.env" PATH="$T/bin:$PATH" bash "$HERE/mmo-run" --list > "$T/list.txt" 2>&1
-if ! grep -q "sk-fake-VALUE" "$T/list.txt" && [ -z "${MMO_TEST_KEY:-}" ]; then ok "--list neither prints nor exports a key"; else bad "--list leaks a key"; fi
-# A key file that exists but does not source: one warning naming the file, never its contents; the run goes on.
-printf 'MMO_TEST_KEY=sk-secret-SYNTAX-1111
+if ! grep -q "sk-fake-VALUE\|sk-openai-OTHER" "$T/list.txt" && [ -z "${XAI_API_KEY:-}" ]; then ok "--list neither prints nor exports a key"; else bad "--list leaks a key"; fi
+# Malicious shell commands in keys.env are NEVER executed.
+printf 'XAI_API_KEY="$(touch %s/pwned_val)"\n$(touch %s/pwned_cmd)\n' "$T" "$T" > "$T/evilkeys.env"
+MMO_KEYS_FILE="$T/evilkeys.env" FAKE_MODE=ok run grok --brief "$T/brief" -C "$T/main"; rc=$?
+if [ $rc -eq 0 ] && [ ! -e "$T/pwned_val" ] && [ ! -e "$T/pwned_cmd" ] && grep -q "evilkeys.env" "$T/log"; then ok "malicious command in keys.env is never executed"; else bad "malicious command in keys.env"; fi
+printf 'XAI_API_KEY="$(touch %s/pwned_quoted)"\n' "$T" > "$T/quotedcmd.env"
+MMO_KEYS_FILE="$T/quotedcmd.env" FAKE_MODE=keycheck run grok --brief "$T/brief" -C "$T/main"; rc=$?
+if [ $rc -eq 0 ] && [ ! -e "$T/pwned_quoted" ] && sed -n 2p "$T/out" | grep -q "XAI=present"; then ok "quoted \$(cmd) in keys.env stays literal and never executes"; else bad "quoted cmd in keys.env"; fi
+# A key file that exists with invalid syntax: one warning naming only the file, never its contents; the run goes on.
+printf 'XAI_API_KEY=sk-secret-SYNTAX-1111
 if then ((( fi
 ' > "$T/badkeys.env"
 MMO_KEYS_FILE="$T/badkeys.env" FAKE_MODE=ok run grok --brief "$T/brief" -C "$T/main"; rc=$?
-if [ $rc -eq 0 ] && [ "$(grep -c 'could not load key file' "$T/log")" -eq 1 ] && grep -q "badkeys.env" "$T/log"    && ! grep -q "SYNTAX-1111\|if then" "$T/log" "$T/out"; then ok "unsourceable key file: one warning, no contents, run continues"; else bad "unsourceable key file warning"; fi
+if [ $rc -eq 0 ] && [ "$(grep -c 'could not load key file' "$T/log")" -eq 1 ] && grep -q "badkeys.env" "$T/log" && ! grep -q "SYNTAX-1111\|if then" "$T/log" "$T/out"; then ok "unsourceable key file: one warning, no contents, run continues"; else bad "unsourceable key file warning"; fi
 
 # --- --list layout ---
 PATH="$T/bin:$PATH" bash "$HERE/mmo-run" --list > "$T/list.txt" 2>&1
@@ -142,4 +168,50 @@ printf '%s
 ' '{"type":"tool_call","name":"r","input":{},"id":1}' '{"type":"text","text":"x"}' '{"type":"tool_call","name":"r","input":{},"id":2}' '{"type":"tool_call","name":"r","input":{},"id":3}' > "$T/stream"
 "$PY" "$HERE/mmo_loop.py" 3 "$T/stream"; a=$?; "$PY" "$HERE/mmo_loop.py" 4 "$T/stream"; b=$?
 if [ $a -eq 10 ] && [ $b -eq 0 ]; then ok "text between identical calls does not reset the count"; else bad "count across text events ($a $b)"; fi
+
+# --- secret scanning in mmo-run ---
+printf 'Check this.\nkey=sk-secret-1234567890abcdef\n' > "$T/secbrief"
+run grok --brief "$T/secbrief" -C "$T/main"; rc=$?
+if [ $rc -eq 2 ] && grep -q "line 2" "$T/log" && ! grep -q "1234567890abcdef" "$T/log"; then ok "mmo-run refuses brief with secret (exit 2, line number, no value)"; else bad "mmo-run secret scan ($rc)"; fi
+run grok --allow-secrets --brief "$T/secbrief" -C "$T/main"; rc=$?
+if [ $rc -eq 0 ]; then ok "--allow-secrets lets secret brief through"; else bad "--allow-secrets override"; fi
+echo "Inspect AbstractAuthenticationTokenFactory in auth module." > "$T/camelbrief"
+run grok --brief "$T/camelbrief" -C "$T/main"; rc=$?
+if [ $rc -eq 0 ]; then ok "CamelCase identifier is not flagged as a secret"; else bad "CamelCase identifier false positive"; fi
+
+# --- safe JSONL logging with special characters in MMO_TASK ---
+MMO_LOG="$T/task.jsonl" MMO_TASK='fix "quotes" & \backslashes' run grok --brief "$T/brief" -C "$T/main"
+if "$PY" -c 'import json,sys; d=json.loads(open(sys.argv[1]).read().splitlines()[-1]); assert d["task"]=="fix \"quotes\" & \\backslashes"' "$T/task.jsonl"; then ok "MMO_LOG escapes quotes and backslashes safely"; else bad "MMO_LOG JSON escaping"; fi
+
+# --- exit 137 before timeout is failed (not timeout) ---
+FAKE_MODE=sigkill run grok --brief "$T/brief" -C "$T/main" -t 30; rc=$?
+if [ $rc -eq 3 ] && header | grep -q "status=failed" && grep -q "SIGKILL/OOM" "$T/out"; then ok "exit 137 before timeout is failed with note"; else bad "exit 137 before timeout ($rc)"; fi
+
+# --- adaptive stdin for large (>7KB) prompts on claude and codex ---
+"$PY" -c 'print("Large prompt line " + "x" * 7200)' > "$T/bigbrief"
+fake claude 'printf "%s\n" "$@" > "$FAKE_ARGS"; cat > "$FAKE_STDIN"; echo "{\"result\": \"BIG-CLAUDE\"}"'
+FAKE_ARGS="$T/big-cargs" FAKE_STDIN="$T/big-cstdin" run claude --brief "$T/bigbrief" -C "$T/main"; rc=$?
+if [ $rc -eq 0 ] && ! grep -q "Large prompt line" "$T/big-cargs" && grep -q "Large prompt line" "$T/big-cstdin" && sed -n 2p "$T/out" | grep -qx "BIG-CLAUDE"; then ok "claude uses stdin for >7KB prompt"; else bad "claude adaptive stdin"; fi
+fake codex 'printf "%s\n" "$@" > "$FAKE_ARGS"; cat > "$FAKE_STDIN"; while [ $# -gt 0 ]; do [ "$1" = -o ] && echo "BIG-CODEX" > "$2"; shift; done'
+FAKE_ARGS="$T/big-xargs" FAKE_STDIN="$T/big-xstdin" run codex --brief "$T/bigbrief" -C "$T/main"; rc=$?
+if [ $rc -eq 0 ] && [ "$(tail -n 1 "$T/big-xargs")" = "-" ] && grep -q "Large prompt line" "$T/big-xstdin" && sed -n 2p "$T/out" | grep -qx "BIG-CODEX"; then ok "codex uses '-' and stdin for >7KB prompt"; else bad "codex adaptive stdin"; fi
+
+# --- portable Python timeout fallback (MMO_TIMEOUT_BIN=none) ---
+cat > "$T/slowsrv.py" <<'PYEOF'
+import sys, time
+from http.server import BaseHTTPRequestHandler, HTTPServer
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_POST(self): time.sleep(10)
+s = HTTPServer(("127.0.0.1", 0), H)
+open(sys.argv[1], "w").write(str(s.server_port))
+s.handle_request()
+PYEOF
+"$PY" "$T/slowsrv.py" "$T/slowport" &
+SPID=$!
+for _ in $(seq 1 50); do [ -s "$T/slowport" ] && break; sleep 0.1; done
+MMO_TIMEOUT_BIN=none MMO_API_FAKE_URL="http://127.0.0.1:$(cat "$T/slowport")/v1" MMO_API_FAKE_KEY=k run api --brief "$T/brief" -m FAKE:m -t 1; rc=$?
+kill "$SPID" 2>/dev/null || true
+if [ $rc -eq 4 ] && header | grep -q "status=timeout"; then ok "python timeout wrapper enforces -t"; else bad "python timeout wrapper ($rc)"; fi
+
 exit $fail

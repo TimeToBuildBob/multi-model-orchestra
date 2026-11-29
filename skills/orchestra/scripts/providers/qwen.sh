@@ -8,6 +8,7 @@ LANE_EXTRACT=qwen
 LANE_VERIFIED=help-0.29.0
 LANE_NOTE="npm i -g @qwen-code/qwen-code; sign in with /auth once, or set OPENAI_API_KEY and OPENAI_BASE_URL"
 LANE_PROMPT=stdin
+LANE_KEYS="OPENAI_API_KEY OPENAI_BASE_URL DASHSCOPE_API_KEY QWEN_API_KEY"
 lane_env() {
   # --yolo prints a warning without a sandbox; this documented variable silences it.
   [ "$MODE" = rw ] && export QWEN_CODE_SUPPRESS_YOLO_WARNING=1

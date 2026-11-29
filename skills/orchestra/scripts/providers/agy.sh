@@ -6,6 +6,7 @@ LANE_RO=throwaway          # --mode plan refused writes in tests but is model-en
 LANE_EXTRACT=field:response
 LANE_VERIFIED=2026-11-28   # run on agy 1.5.19 (Windows): read-only, a write in a worktree, an unknown model, 9 models benched
 LANE_NOTE="download agy from antigravity.google/download and sign in once"
+LANE_KEYS=""
 lane_cmd() {
   CMD=(agy --output-format json)
   [ -n "$MODEL" ] && CMD+=(--model "$MODEL")

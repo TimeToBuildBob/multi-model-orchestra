@@ -8,6 +8,7 @@ clock or the machine's own time zone.
 import datetime
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -79,6 +80,25 @@ class RetryTime(unittest.TestCase):
         self.assertIsNone(mmo_limit.future(None))
         self.assertEqual(mmo_limit.local_text("junk"), "")
         self.assertRegex(mmo_limit.local_text("2026-12-21T06:18:00Z"), r"^2026-12-2[01] \d\d:\d\d$")
+
+    def test_cli_from_different_cwd(self):
+        script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mmo_limit.py")
+        with tempfile.TemporaryDirectory() as d:
+            prompt = os.path.join(d, "prompt")
+            err = os.path.join(d, "err")
+            with open(prompt, "w", encoding="utf-8") as f:
+                f.write("brief\n")
+            with open(err, "w", encoding="utf-8") as f:
+                f.write("Error: rate limit reached (Retry-After: 120)\n")
+            res = subprocess.run(
+                [sys.executable, script, "api", prompt, err],
+                cwd=tempfile.gettempdir(),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertRegex(res.stdout.strip(), r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 
 
 CLAUDE = {"type": "result", "result": "PONG", "total_cost_usd": 0.0123,

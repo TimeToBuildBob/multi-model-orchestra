@@ -7,6 +7,7 @@ LANE_EXTRACT=text
 LANE_VERIFIED=help-0.104.0
 LANE_NOTE="install crush (npm i -g @charmland/crush) and configure a provider or API key env var"
 LANE_PROMPT=stdin          # crush run reads a piped stdin as the prompt
+LANE_KEYS="${MMO_BYOP_KEYS:-*}"
 lane_env() {
   # No telemetry from an unattended lane.
   export CRUSH_DISABLE_METRICS=1

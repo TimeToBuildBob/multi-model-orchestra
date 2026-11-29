@@ -21,22 +21,11 @@ import re
 import sys
 import time
 
-# Why: the brief goes to another vendor. These are the shapes real keys have; pure hex (commit ids,
-# checksums) is left alone so that ordinary diffs and logs are not refused.
-SECRET_RES = [
-    re.compile(r"\bsk-[A-Za-z0-9_-]{16,}"),
-    re.compile(r"\bak_[A-Za-z0-9]{16,}"),
-    re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}"),
-    re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}"),
-    re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
-    re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}"),
-    re.compile(r"\bAIza[0-9A-Za-z_-]{30,}"),
-    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
-    re.compile(r"(?i)\b(?:api[_-]?key|secret|token|passw(?:or)?d)\b\s*[:=]\s*['\"]?[A-Za-z0-9+/_-]{12,}(?=['\"\s,;]|$)"),
-]
-LONG_TOKEN = re.compile(r"[A-Za-z0-9+/_-]{32,}")
-HEXISH = re.compile(r"^[0-9a-fA-F-]+$")
-HASH_PREFIX = re.compile(r"(?i)sha\d*[-:]$")
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+
+import mmo_secret  # noqa: E402
 
 VERDICT = re.compile(r"^(PROCEED)[.!]?$|^(CHANGE|STOP)\s*:\s*(\S.*)$", re.I)
 MAX_LINE = 300
@@ -70,20 +59,11 @@ RULES = """## Rules for your answer
 
 
 def looks_secret(line):
-    for rx in SECRET_RES:
-        if rx.search(line):
-            return True
-    for m in LONG_TOKEN.finditer(line):
-        tok = m.group(0)
-        if HEXISH.match(tok) or HASH_PREFIX.search(line[: m.start()]):
-            continue
-        if re.search(r"[a-z]", tok) and re.search(r"[A-Z]", tok) and re.search(r"[0-9]", tok):
-            return True
-    return False
+    return bool(mmo_secret.scan_line(line))
 
 
 def secret_lines(text):
-    return sum(1 for ln in text.splitlines() if looks_secret(ln))
+    return len({ln for ln, _ in mmo_secret.scan_text(text)})
 
 
 def read(path):
@@ -167,11 +147,19 @@ def cmd_brief(a):
     diff = read(a.diff_file) if a.diff_file else ""
     if a.diff_file:
         inputs.append(("diff against " + a.diff_ref, diff))
-    refused = [(name, n) for name, n in ((nm, secret_lines(t)) for nm, t in inputs) if n]
+    refused = []
+    for nm, t in inputs:
+        findings = mmo_secret.scan_text(t)
+        if findings:
+            n = len({ln for ln, _ in findings})
+            detail = ", ".join("line {} ({})".format(ln, lbl) for ln, lbl in findings[:5])
+            if len(findings) > 5:
+                detail += ", ..."
+            refused.append((nm, n, detail))
     if refused:
-        for name, n in refused:
-            print("mmo-advise: {}: {} line(s) look like a secret (key-like token); refused. "
-                  "Remove them or pass a redacted copy.".format(name, n), file=sys.stderr)
+        for name, n, detail in refused:
+            print("mmo-advise: {}: {} line(s) look like a secret ({}); refused. "
+                  "Remove them or pass a redacted copy.".format(name, n, detail), file=sys.stderr)
         sys.exit(2)
 
     q, qcut = keep_head(question, a.question_cap)

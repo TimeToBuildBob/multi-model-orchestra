@@ -6,6 +6,7 @@ LANE_RO=throwaway          # droid exec is read-only unless --auto is given (rea
 LANE_EXTRACT=claude        # json output is one result object with is_error and result
 LANE_VERIFIED=help-1.23.0
 LANE_NOTE="npm install -g droid (or the installer at app.factory.ai/cli); set FACTORY_API_KEY (starts fk-)"
+LANE_KEYS="FACTORY_API_KEY"
 lane_cmd() {
   CMD=(droid exec -f "$PROMPT_FILE" -o json --cwd "$RUNDIR")
   [ -n "$MODEL" ] && CMD+=(-m "$MODEL")

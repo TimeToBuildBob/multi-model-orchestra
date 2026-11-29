@@ -14,15 +14,21 @@ import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+
+import mmo_secret  # noqa: E402
+
 MAX_TEXT = 240
 MAX_SHOW = 5
 
-# Why: a lesson is pasted into other briefs, so it must never carry credentials or personal paths.
+# Why: a lesson is pasted into other briefs, so it must never carry credentials, long hex IDs,
+# emails, or personal paths (while allowing normal CamelCase class names).
 SECRET_RES = [
     re.compile(r"\bsk-[A-Za-z0-9_-]{3,}"),
     re.compile(r"\bak_[A-Za-z0-9]{3,}"),
-    re.compile(r"\bghp_[A-Za-z0-9]{3,}"),
-    re.compile(r"[A-Za-z0-9+/=]{32,}"),
+    re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{3,}"),
+    re.compile(r"\b[0-9a-fA-F]{32,}\b"),
     re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+\.[A-Za-z0-9.-]+"),
     re.compile(r"C:\\Users\\", re.I),
     re.compile(r"/Users/"),
@@ -137,10 +143,9 @@ def cmd_add(args):
     if not text.strip():
         print("mmo-lessons: empty text", file=sys.stderr)
         return 2
-    for rx in SECRET_RES:
-        if rx.search(text):
-            print("mmo-lessons: text looks like a secret, email or private path; refused", file=sys.stderr)
-            return 2
+    if mmo_secret.scan_text(text) or any(rx.search(text) for rx in SECRET_RES):
+        print("mmo-lessons: text looks like a secret, email or private path; refused", file=sys.stderr)
+        return 2
     if not check_report(args.check):
         print("mmo-lessons: %s is not an mmo-check report with status=pass; no lesson without proof" % args.check,
               file=sys.stderr)

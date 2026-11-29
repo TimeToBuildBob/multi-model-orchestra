@@ -8,6 +8,7 @@ LANE_VERIFIED=docs-3.1.5
 LANE_NOTE="uv tool install mistral-vibe; set MISTRAL_API_KEY to skip the first-run wizard"
 LANE_MAX_COST=yes          # --max-price is a per-run spend cap
 LANE_PROMPT=stdin          # documented: -p with no text reads the prompt from stdin, so -p goes last
+LANE_KEYS="MISTRAL_API_KEY"
 lane_cmd() {
   CMD=(vibe --output text)
   [ -n "$MODEL" ] && CMD+=(--model "$MODEL")

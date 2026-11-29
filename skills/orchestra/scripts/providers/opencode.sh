@@ -10,6 +10,8 @@ LANE_EXTRACT=opencode
 LANE_VERIFIED=2026-11-28   # run on 2.4.1: read-only, a write in a worktree, an unknown model
 LANE_NOTE="install OpenCode 2 and sign in; the desktop app ships the CLI as resources/opencode-cli, put it on PATH as opencode"
 LANE_PROMPT=stdin          # a message argument plus piped stdin are both read; the brief can be long
+LANE_KEYS="${MMO_BYOP_KEYS:+${MMO_BYOP_KEYS} OPENCODE_API_KEY}"
+LANE_KEYS="${LANE_KEYS:-*}"
 lane_cmd() {
   CMD=(opencode run --format json)
   [ -n "$MODEL" ] && CMD+=(-m "$MODEL")

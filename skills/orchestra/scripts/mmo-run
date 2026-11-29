@@ -3,7 +3,7 @@
 #
 #   mmo-run <provider> --brief FILE --out FILE [-m MODEL] [-e EFFORT] [--mode ro|rw]
 #           [-C DIR] [-t SECONDS] [--idle SECONDS] [--loop N] [--max-turns N] [--max-cost USD]
-#           [--base REF] [--allow-main]
+#           [--base REF] [--allow-main] [--allow-secrets]
 #   mmo-run --list            every lane this runner knows, and whether its CLI is installed
 #
 #   provider  one file in providers/ (codex, kimi, deepseek, claude, ...); see --list
@@ -37,9 +37,9 @@
 # Exit codes: 0 ok | 2 usage | 3 failed | 4 timeout, stalled or looping | 5 empty answer
 #             6 limit or no credit | 7 not signed in | 8 model rejected (switch id, do not wait)
 #             9 wrong base (the worktree does not contain --base)
-# API keys: KEY=value lines in ~/.config/mmo/keys.env (or the file MMO_KEYS_FILE names) are loaded in
-# the lane's own child shell only, so every lane sees them and the conductor, the brief and the out
-# file never do. mmo-run never prints the environment.
+# API keys: KEY=value lines in ~/.config/mmo/keys.env (or the file MMO_KEYS_FILE names) are parsed
+# safely without shell execution and loaded into the lane's own child shell only, scoped to that
+# provider's LANE_KEYS (unless MMO_KEYS_ALL=1). The conductor, brief and out file never see them.
 # Set MMO_LOG=FILE to append one JSON line per run (and MMO_TASK=ID to label it); mmo-score sums them.
 # A non-zero exit means: do not use the answer. Error text never passes as an answer.
 set -uo pipefail
@@ -48,24 +48,40 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROVDIR="$HERE/providers"
 PY="$(command -v python3 || command -v python || true)"
 
+# Curated provider keys shared by bring-your-own-provider CLIs so they can call configured
+# model vendors without inheriting unrelated tokens (e.g. GH_TOKEN, DEVIN_API_KEY).
+MMO_BYOP_KEYS="OPENAI_API_KEY OPENAI_API_BASE OPENAI_BASE_URL OPENAI_ORG_ID ANTHROPIC_API_KEY ANTHROPIC_BASE_URL GEMINI_API_KEY GOOGLE_API_KEY OPENROUTER_API_KEY DEEPSEEK_API_KEY XAI_API_KEY MISTRAL_API_KEY CODESTRAL_API_KEY GROQ_API_KEY CEREBRAS_API_KEY TOGETHER_API_KEY TOGETHERAI_API_KEY FIREWORKS_API_KEY MOONSHOT_API_KEY MINIMAX_API_KEY ZAI_API_KEY AZURE_API_KEY AZURE_API_BASE AZURE_API_VERSION AZURE_OPENAI_API_KEY AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_REGION AWS_DEFAULT_REGION AWS_BEARER_TOKEN_BEDROCK VERTEXAI_PROJECT VERTEXAI_LOCATION OLLAMA_API_BASE OLLAMA_HOST COHERE_API_KEY PERPLEXITY_API_KEY REPLICATE_API_TOKEN HUGGINGFACE_API_KEY NVIDIA_API_KEY"
+
 # Keys live in one file outside any repository. Callers run this inside a subshell, so the keys
 # reach one lane (or one readiness test) and never the conductor's own environment.
 load_keys() {
   local f="${MMO_KEYS_FILE:-$HOME/.config/mmo/keys.env}"
-  if [ -f "$f" ]; then
-    set -a
-    . "$f" 2>/dev/null || true
-    set +a
+  [ -f "$f" ] || return 0
+  local want=""
+  if [ "${MMO_KEYS_ALL:-0}" = 1 ]; then
+    want="*"
+  else
+    want="${LANE_KEYS:-}"
   fi
+  [ -n "$want" ] || return 0
+  [ -n "${PY:-}" ] && [ -f "$HERE/mmo_keys.py" ] || return 0
+  local exports
+  # shellcheck disable=SC2086
+  exports="$(set -f; "$PY" "$HERE/mmo_keys.py" export "$f" --if-unset $want 2>/dev/null)" || return 0
+  [ -n "$exports" ] && eval "$exports"
   return 0
 }
 
-# A key file that exists but does not source is skipped with one warning naming it, never its contents.
-# Checked in a subshell of the conductor shell, because the lane's own stderr goes to the error file.
+# A key file that exists but fails syntax validation is skipped with one warning naming it, never its contents.
+# Checked in the conductor shell, because the lane's own stderr goes to the error file.
 check_keys() {
   local f="${MMO_KEYS_FILE:-$HOME/.config/mmo/keys.env}"
   [ -f "$f" ] || return 0
-  ( set -a; . "$f" ) >/dev/null 2>&1 || echo "mmo-run: warning: could not load key file $f (syntax error?); continuing without its keys" >&2
+  if [ -n "${PY:-}" ] && [ -f "$HERE/mmo_keys.py" ]; then
+    "$PY" "$HERE/mmo_keys.py" check "$f" >/dev/null 2>&1 || echo "mmo-run: warning: could not load key file $f (syntax error?); continuing without its keys" >&2
+  else
+    echo "mmo-run: warning: could not load key file $f (mmo_keys.py missing); continuing without its keys" >&2
+  fi
   return 0
 }
 
@@ -75,7 +91,7 @@ providers() { for f in "$PROVDIR"/*.sh; do basename "$f" .sh; done; }
 # Load one provider file with clean defaults. A provider sets LANE_* and defines lane_cmd.
 load_provider() {
   LANE_BIN=""; LANE_DEFAULT_MODEL=""; LANE_FAMILY=""; LANE_RO=sandbox; LANE_EXTRACT=text
-  LANE_VERIFIED=docs; LANE_NOTE=""; LANE_PROMPT=arg; LANE_MAX_COST=""
+  LANE_VERIFIED=docs; LANE_NOTE=""; LANE_PROMPT=arg; LANE_MAX_COST=""; LANE_KEYS=""
   unset -f lane_cmd lane_env lane_model lane_ready 2>/dev/null
   # shellcheck disable=SC1090
   . "$PROVDIR/$1.sh"
@@ -102,6 +118,7 @@ fi
 [ $# -ge 1 ] || die "usage: mmo-run <provider> --brief FILE --out FILE [-m MODEL] [-e EFFORT] [--mode ro|rw] [-C DIR] [-t SECONDS] (mmo-run --list shows the providers)"
 PROVIDER="$1"; shift
 MODEL=""; EFFORT=""; MODE="ro"; DIR="$PWD"; TIMEOUT=900; BRIEF=""; OUT=""; ALLOW_MAIN=0
+ALLOW_SECRETS="${MMO_ALLOW_SECRETS:-0}"
 IDLE=0; LOOP=0; MAX_TURNS=""; BASE=""; MAX_COST=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -118,6 +135,7 @@ while [ $# -gt 0 ]; do
     --brief) BRIEF="$2"; shift 2 ;;
     --out) OUT="$2"; shift 2 ;;
     --allow-main) ALLOW_MAIN=1; shift ;;
+    --allow-secrets) ALLOW_SECRETS=1; shift ;;
     *) die "unknown option: $1" ;;
   esac
 done
@@ -157,6 +175,12 @@ if [ "$MODE" = rw ] && [ "$ALLOW_MAIN" -eq 0 ]; then
     */worktrees/*) ;;
     *) die "rw lanes run in a linked git worktree (git worktree add ../wt-x -b lane/x); $DIR is not one. Pass --allow-main to override." ;;
   esac
+fi
+
+if [ "$ALLOW_SECRETS" != "1" ] && [ -f "$HERE/mmo_secret.py" ]; then
+  if ! "$PY" "$HERE/mmo_secret.py" "$BRIEF"; then
+    die "refused brief containing secret-like token (pass --allow-secrets or MMO_ALLOW_SECRETS=1 to override)"
+  fi
 fi
 
 TMP="$(mktemp -d)"
@@ -214,13 +238,82 @@ lane_cmd
 [ ${#CMD[@]} -gt 0 ] || die "provider $PROVIDER built no command"
 STDIN=/dev/null; [ "$LANE_PROMPT" = stdin ] && STDIN="$PROMPT_FILE"
 
+TIMEOUT_BIN=""
+if [ -n "${MMO_TIMEOUT_BIN:-}" ]; then
+  command -v "$MMO_TIMEOUT_BIN" >/dev/null 2>&1 && TIMEOUT_BIN="$MMO_TIMEOUT_BIN"
+elif command -v timeout >/dev/null 2>&1; then
+  TIMEOUT_BIN=timeout
+elif command -v gtimeout >/dev/null 2>&1; then
+  TIMEOUT_BIN=gtimeout
+fi
+
+exec_with_timeout() {
+  if [ -n "$TIMEOUT_BIN" ]; then
+    if command -v setsid >/dev/null 2>&1; then
+      exec setsid "$TIMEOUT_BIN" -k 10 "$TIMEOUT" "${CMD[@]}"
+    else
+      exec "$TIMEOUT_BIN" -k 10 "$TIMEOUT" "${CMD[@]}"
+    fi
+  fi
+  exec "$PY" -c '
+import os, signal, subprocess, sys
+secs = int(sys.argv[1])
+cmd = sys.argv[2:]
+kw = {"start_new_session": True} if hasattr(os, "setsid") else {}
+p = subprocess.Popen(cmd, **kw)
+def _kill_proc(sig):
+    try:
+        if hasattr(os, "killpg") and hasattr(os, "setsid"):
+            os.killpg(p.pid, sig)
+        elif sig == signal.SIGTERM:
+            p.terminate()
+        else:
+            p.kill()
+    except OSError:
+        pass
+def _on_term(signum, _frame):
+    _kill_proc(signal.SIGTERM)
+    try:
+        p.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        _kill_proc(signal.SIGKILL)
+        p.wait()
+    sys.exit(128 + signum)
+signal.signal(signal.SIGTERM, _on_term)
+try:
+    sys.exit(p.wait(timeout=secs))
+except subprocess.TimeoutExpired:
+    _kill_proc(signal.SIGTERM)
+    try:
+        p.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        _kill_proc(signal.SIGKILL)
+        p.wait()
+    sys.exit(124)
+' "$TIMEOUT" "${CMD[@]}"
+}
+
+kill_lane() {
+  local target="$1" i=0
+  kill -TERM -"$target" 2>/dev/null || kill -TERM "$target" 2>/dev/null || true
+  while kill -0 "$target" 2>/dev/null && [ $i -lt 10 ]; do
+    sleep 1
+    i=$((i + 1))
+  done
+  kill -KILL -"$target" 2>/dev/null || kill -KILL "$target" 2>/dev/null || true
+}
+
+file_bytes() {
+  wc -c "$RAW" "$ERR" 2>/dev/null | awk '$2=="total"{t=$1; f=1} {s+=$1} END{print (f ? t : s)+0}'
+}
+
 check_keys
 start=$(date +%s)
 (
   cd "$RUNDIR" || exit 2
   load_keys
   if declare -F lane_env >/dev/null; then lane_env; fi
-  exec timeout -k 10 "$TIMEOUT" "${CMD[@]}"
+  exec_with_timeout
 ) < "$STDIN" > "$RAW" 2> "$ERR" &
 pid=$!
 
@@ -228,12 +321,12 @@ pid=$!
 STALLED="$TMP/stalled"
 if [ "$IDLE" -gt 0 ]; then
   (
-    last="$(cat "$RAW" "$ERR" 2>/dev/null | wc -c)"; quiet=0
+    last="$(file_bytes)"; quiet=0
     while kill -0 "$pid" 2>/dev/null; do
-      sleep 5; now="$(cat "$RAW" "$ERR" 2>/dev/null | wc -c)"
+      sleep 5; now="$(file_bytes)"
       if [ "$now" = "$last" ]; then quiet=$((quiet + 5)); else quiet=0; last="$now"; fi
       if [ "$quiet" -ge "$IDLE" ]; then
-        : > "$STALLED"; kill -TERM "$pid" 2>/dev/null; sleep 10; kill -KILL "$pid" 2>/dev/null; break
+        : > "$STALLED"; kill_lane "$pid"; break
       fi
     done
   ) &
@@ -249,7 +342,7 @@ if [ "$LOOP" -gt 0 ]; then
       sleep 5
       "$PY" "$HERE/mmo_loop.py" "$LOOP" "$RAW" >/dev/null 2>&1; lc=$?
       if [ $lc -eq 10 ]; then
-        : > "$LOOPING"; kill -TERM "$pid" 2>/dev/null; sleep 10; kill -KILL "$pid" 2>/dev/null; break
+        : > "$LOOPING"; kill_lane "$pid"; break
       fi
     done
   ) &
@@ -277,7 +370,13 @@ fi
 status=ok; rc=0
 if [ -e "$STALLED" ]; then status=stalled; rc=4
 elif [ -e "$LOOPING" ]; then status=looping; rc=4
-elif [ $code -eq 124 ] || [ $code -eq 137 ]; then status=timeout; rc=4
+elif [ $code -eq 124 ]; then status=timeout; rc=4
+elif [ $code -eq 137 ] && [ "$secs" -ge "$TIMEOUT" ]; then status=timeout; rc=4
+elif [ $code -eq 137 ]; then
+  status=failed; rc=3
+  EXTRA="$EXTRA note=sigkill"
+  printf 'mmo-run: killed by SIGKILL/OOM (exit 137) after %ss (< %ss timeout)\n' "$secs" "$TIMEOUT" >> "$ERR"
+  echo "mmo-run: note: $PROVIDER/$MODEL killed (exit 137, SIGKILL/OOM) after ${secs}s (< ${TIMEOUT}s timeout)" >&2
 elif [ $code -ne 0 ]; then
   # Match only the CLI's own error lines, never the brief echoed into stderr.
   status="$("$PY" "$HERE/mmo_classify.py" "$PROVIDER" "$PROMPT_FILE" "$ERR" "$RAW" 2>/dev/null || echo failed)"
@@ -306,9 +405,25 @@ EXTRA="$EXTRA$USAGE_H"; LOGX="$LOGX$USAGE_L"
 write_out "$status" "$code" "$secs" "$EXTRA"
 # Scoreboard: one JSON line per run when MMO_LOG names a file (mmo-score reads it).
 if [ -n "${MMO_LOG:-}" ]; then
-  mkdir -p "$(dirname "$MMO_LOG")" 2>/dev/null
-  printf '{"ts":"%s","kind":"run","provider":"%s","model":"%s","mode":"%s","status":"%s","seconds":%s,"task":"%s"%s}
-'     "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$PROVIDER" "$MODEL" "$MODE" "$status" "$secs" "${MMO_TASK:-}" "$LOGX" >> "$MMO_LOG"
+  mkdir -p "$(dirname "$MMO_LOG")" 2>/dev/null || true
+  if [ -f "$HERE/mmo_log.py" ]; then
+    "$PY" "$HERE/mmo_log.py" "$MMO_LOG" \
+      --str kind=run --str "provider=$PROVIDER" --str "model=$MODEL" \
+      --str "mode=$MODE" --str "status=$status" --int "seconds=$secs" \
+      --str "task=${MMO_TASK:-}" --merge "$LOGX" 2>/dev/null || true
+  else
+    "$PY" - "$MMO_LOG" "$PROVIDER" "$MODEL" "$MODE" "$status" "$secs" "${MMO_TASK:-}" "$LOGX" <<'PYLOG' 2>/dev/null || true
+import datetime, json, sys
+path, prov, mod, mode, st, secs, task, logx = sys.argv[1:9]
+obj = {"ts": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+       "kind": "run", "provider": prov, "model": mod, "mode": mode, "status": st,
+       "seconds": int(secs), "task": task}
+if logx.strip():
+    obj.update(json.loads("{" + logx.strip().lstrip(",") + "}"))
+with open(path, "a", encoding="utf-8", newline="\n") as f:
+    f.write(json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n")
+PYLOG
+  fi
 fi
 [ $RO_VIOLATION -eq 1 ] && echo "mmo-run: WARNING read-only lane changed files (discarded)" >&2
 echo "mmo-run: $PROVIDER/$MODEL $MODE -> $status in ${secs}s ($OUT)" >&2

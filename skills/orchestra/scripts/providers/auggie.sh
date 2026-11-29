@@ -6,6 +6,7 @@ LANE_RO=throwaway          # --tools leaves only the reading tools (real help), 
 LANE_EXTRACT=text          # the JSON event schema is not documented, so use the plain output
 LANE_VERIFIED=help-1.2.3
 LANE_NOTE="npm install -g @augmentcode/auggie; auggie auth login, or set AUGMENT_SESSION_AUTH"
+LANE_KEYS="AUGMENT_SESSION_AUTH"
 lane_cmd() {
   # @file makes Auggie read the instruction from the file.
   CMD=(auggie --print "@$PROMPT_FILE" -w "$RUNDIR")

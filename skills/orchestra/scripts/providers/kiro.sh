@@ -7,6 +7,7 @@ LANE_EXTRACT=text          # the success record of stream-json is not documented
 LANE_VERIFIED=docs-3.6.2
 LANE_NOTE="curl -fsSL https://cli.kiro.dev/install | bash; kiro-cli login, or set KIRO_API_KEY (a stored login wins over the key)"
 LANE_PROMPT=stdin          # documented: the whole stdin is the instruction
+LANE_KEYS="KIRO_API_KEY"
 lane_cmd() {
   # --v3 pins the harness; the default differs between releases.
   CMD=(kiro-cli chat --v3 --no-interactive)

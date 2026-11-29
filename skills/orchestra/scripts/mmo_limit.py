@@ -14,6 +14,7 @@ cannot set a return time.
 """
 import datetime
 import email.utils
+import os
 import re
 import sys
 
@@ -146,7 +147,7 @@ def main(argv):
     if len(argv) < 3:
         print(__doc__, file=sys.stderr)
         return 2
-    sys.path.insert(0, __file__.rsplit("/", 1)[0] if "/" in __file__ else ".")
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import mmo_classify
 
     texts = [mmo_classify.read(p) for p in argv[2:]]

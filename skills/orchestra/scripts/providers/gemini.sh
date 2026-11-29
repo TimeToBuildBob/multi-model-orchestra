@@ -8,6 +8,7 @@ LANE_EXTRACT=field:response
 LANE_VERIFIED=help-0.71.1
 LANE_NOTE="npm i -g @google/gemini-cli; sign in once with gemini, or set GEMINI_API_KEY"
 LANE_PROMPT=stdin          # -p text is appended to what arrives on stdin
+LANE_KEYS="GEMINI_API_KEY GOOGLE_API_KEY"
 lane_cmd() {
   CMD=(gemini -o json --skip-trust)
   [ -n "$MODEL" ] && CMD+=(-m "$MODEL")

@@ -6,6 +6,7 @@ LANE_RO=sandbox            # checked with the real CLI: without an allow flag, h
 LANE_EXTRACT=text          # -s prints only the agent answer
 LANE_VERIFIED=2026-11-28
 LANE_NOTE="npm install -g @github/copilot; sign in with /login or set COPILOT_GITHUB_TOKEN"
+LANE_KEYS="COPILOT_GITHUB_TOKEN GH_TOKEN GITHUB_TOKEN"
 # -p ignores piped stdin, so the prompt has to be an argument.
 lane_cmd() {
   CMD=(copilot -p "$PROMPT" -s -C "$RUNDIR" --no-ask-user --no-auto-update)

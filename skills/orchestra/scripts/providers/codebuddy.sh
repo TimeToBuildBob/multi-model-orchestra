@@ -7,6 +7,7 @@ LANE_EXTRACT=field:result  # --output-format json: the final answer is in "resul
 LANE_VERIFIED=docs-2.187.0
 LANE_NOTE="npm install -g @tencent-ai/codebuddy-code; sign in once in the interactive CLI (or CODEBUDDY_API_KEY, which print mode uses)"
 LANE_PROMPT=stdin          # echo "..." | codebuddy -p is documented
+LANE_KEYS="CODEBUDDY_API_KEY"
 lane_cmd() {
   CMD=(codebuddy -p --output-format json)
   [ -n "$MODEL" ] && CMD+=(--model "$MODEL")

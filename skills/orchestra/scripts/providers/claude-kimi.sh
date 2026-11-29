@@ -6,6 +6,7 @@ LANE_DEFAULT_MODEL=kimi-k3
 LANE_FAMILY=moonshot
 LANE_VERIFIED=docs         # the claude lane it builds on is run; this endpoint was not
 LANE_NOTE="set MOONSHOT_API_KEY; Claude Code runs on Kimi, which Anthropic does not support"
+LANE_KEYS="MOONSHOT_API_KEY"
 lane_ready() { [ -n "${MOONSHOT_API_KEY:-}" ]; }
 lane_env() {
   [ -n "${MOONSHOT_API_KEY:-}" ] || { echo "no API key: set MOONSHOT_API_KEY" >&2; exit 1; }

@@ -6,6 +6,7 @@ LANE_RO=throwaway          # the tool allowlist is the guard (real help), not pr
 LANE_EXTRACT=text          # -p prints only the final assistant text
 LANE_VERIFIED=help-1.7.0
 LANE_NOTE="npm install -g --ignore-scripts @earendil-works/pi-coding-agent; pi auth login <provider> or a provider key env"
+LANE_KEYS="${MMO_BYOP_KEYS:-*}"
 lane_cmd() {
   CMD=(pi --print --no-session)
   [ -n "$MODEL" ] && CMD+=(--model "$MODEL")

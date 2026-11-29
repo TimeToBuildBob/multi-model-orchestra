@@ -6,6 +6,8 @@ LANE_RO=throwaway          # without --auto permission requests are rejected, bu
 LANE_EXTRACT=text          # the JSON event shape is not documented
 LANE_VERIFIED=help-7.8.40
 LANE_NOTE="npm install -g @kilocode/cli; kilo auth login"
+LANE_KEYS="${MMO_BYOP_KEYS:+${MMO_BYOP_KEYS} KILO_API_KEY}"
+LANE_KEYS="${LANE_KEYS:-*}"
 lane_cmd() {
   CMD=(kilo run "$PROMPT" --dir "$RUNDIR" --format default)
   [ -n "$MODEL" ] && CMD+=(-m "$MODEL")

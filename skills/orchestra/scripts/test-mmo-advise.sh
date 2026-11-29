@@ -141,16 +141,17 @@ rm -f "$S/mmo-roster" "$T/pathbin/mmo-roster"
 # Secrets never leave
 printf 'line one\napi_key = "sk-abcdefghijklmnopqrstuvwxyz012345"\nline three\n' > "$T/leak.log"
 MMO_SESSION=s adv --moment stuck --question "$T/q" --evidence "$T/leak.log" --lane auggie
-if [ $rc -eq 2 ] && [ ! -e "$T/prompt" ] && has "$T/stderr" "leak.log: 1 line(s) look like a secret" && ! has "$T/stderr" "sk-abc"; then
-  ok "secret-looking evidence is refused"; else bad "secret-looking evidence is refused"; fi
-printf 'commit 0123456789abcdef0123456789abcdef01234567\nid 123e4567-e89b-12d3-a456-426614174000\n' > "$T/ids.log"
+if [ $rc -eq 2 ] && [ ! -e "$T/prompt" ] && has "$T/stderr" "leak.log: 1 line(s) look like a secret" && has "$T/stderr" "line 2" && ! has "$T/stderr" "sk-abc"; then
+  ok "secret-looking evidence is refused with line number"; else bad "secret-looking evidence is refused"; fi
+printf 'commit 0123456789abcdef0123456789abcdef01234567\nid 123e4567-e89b-12d3-a456-426614174000\nclass AbstractAuthenticationTokenFactory {}\n' > "$T/ids.log"
 MMO_SESSION=s adv --moment stuck --question "$T/q" --evidence "$T/ids.log" --lane auggie
-if [ $rc -eq 0 ]; then ok "commit ids and uuids are not secrets"; else bad "commit ids and uuids are not secrets"; fi
+if [ $rc -eq 0 ]; then ok "commit ids, uuids, and CamelCase names are not secrets"; else bad "commit ids, uuids, and CamelCase names are not secrets"; fi
 
 # Scoreboard line
-MMO_LOG="$T/score.jsonl" FAKE_ANSWER="$T/a-change" MMO_SESSION=g adv --moment plan --question "$T/q" --lane auggie:m9
+MMO_LOG="$T/score.jsonl" MMO_TASK='task "q" \path' FAKE_ANSWER="$T/a-change" MMO_SESSION=g adv --moment plan --question "$T/q" --lane auggie:m9
 if [ $rc -eq 0 ] && grep '"kind":"advise"' "$T/score.jsonl" | grep '"moment":"plan"' | grep '"lane":"auggie:m9"' \
-   | grep '"verdict":"CHANGE"' | grep -q '"seconds":[0-9]'; then ok "MMO_LOG gets one advise line"; else bad "MMO_LOG gets one advise line"; fi
+   | grep '"verdict":"CHANGE"' | grep -q '"seconds":[0-9]' \
+   && python -c 'import json,sys; d=json.loads(open(sys.argv[1]).read().splitlines()[-1]); assert d["task"]=="task \"q\" \\path"' "$T/score.jsonl"; then ok "MMO_LOG gets one valid advise JSON line"; else bad "MMO_LOG gets one advise line"; fi
 
 # Tools: a guarantee for notools lanes, the truth for the others
 MMO_SESSION=t adv --moment plan --question "$T/q" --lane llm --out "$T/o-llm.md"

@@ -8,6 +8,7 @@ LANE_EXTRACT=text
 LANE_VERIFIED=docs-0.38
 LANE_NOTE="pipx install llm; llm keys set openai (or OPENAI_API_KEY); other models need a plugin such as llm-anthropic"
 LANE_PROMPT=stdin          # piped text is the prompt; it is documented as coming before any argument
+LANE_KEYS="${MMO_BYOP_KEYS:-*}"
 lane_cmd() {
   CMD=(llm --no-stream)
   [ -n "$MODEL" ] && CMD+=(-m "$MODEL")
