@@ -23,7 +23,8 @@ them in a models file, one `lane model` per line (`#` comments, blank lines igno
 one lane are all probed and each gets a roster row). `mmo-roster probe` reads, in this order:
 `--models FILE`, else the file named by `MMO_MODELS`, else `~/.config/mmo/models` if it exists.
 [`skills/orchestra/models.example`](../../skills/orchestra/models.example) has a commented example per
-lane. The tier of each model comes from one table, `skills/orchestra/scripts/mmo_tiers.py`.
+lane. The tier of each model comes from `skills/orchestra/scripts/mmo_tiers.py`, with user overrides in
+`~/.config/mmo/tiers` (or `$MMO_TIERS`, lines `provider model tier` or `provider/model tier`).
 
 ## What "checked" means
 
@@ -33,9 +34,10 @@ lane. The tier of each model comes from one table, `skills/orchestra/scripts/mmo
 | `help-<version>` | The CLI at that version was installed and its real `--help` was compared with every flag the adapter passes; a signed-out run showed the real error and it classifies correctly. Nobody has seen an answer yet. |
 | `docs-<version>` | Written from that version's documentation. The flags, the output parsing and one error are covered by offline tests with a fake CLI. Nobody has seen it answer. |
 
-As of 2026-11-28: `claude`, `codex`, `kimi`, `deepseek`, `opencode`, `grok` and `api` have been run. Everything else is
-`docs-...`. If you use one of those CLIs, a one-line brief and the header line it produces is the most
-useful thing you can send: see [CONTRIBUTING](../../CONTRIBUTING.md).
+As of 2026-11-29: `claude`, `codex`, `kimi`, `deepseek`, `opencode`, `grok`, `api`, `agy`, `copilot`, `cursor`
+and `gptme` (11 lanes) have been run with a date in `CHECKED`. Everything else is `help-<version>` (real
+`--help` verified, not yet run signed-in) or `docs-<version>`. If you use one of those CLIs, a one-line brief
+and the header line it produces is the most useful thing you can send: see [CONTRIBUTING](../../CONTRIBUTING.md).
 
 ## Which lane comes first in a tier
 
@@ -66,6 +68,7 @@ LANE_EXTRACT=text              # text | field:KEY | jsonl:KEY | a parser in mmo_
 LANE_VERIFIED=docs-1.2.3       # a date once you have run it
 LANE_NOTE="install and sign-in hint"
 LANE_PROMPT=stdin              # or arg
+LANE_KEYS="MYCLI_API_KEY"      # env vars loaded from ~/.config/mmo/keys.env for this lane only
 lane_cmd() {
   CMD=(mycli run --json)
   [ -n "$MODEL" ] && CMD+=(--model "$MODEL")
@@ -75,6 +78,8 @@ lane_cmd() {
 
 `lane_cmd` may use `$MODE $MODEL $EFFORT $RUNDIR $PROMPT $PROMPT_FILE $ANS $MAX_TURNS $TIMEOUT`. Optional
 functions: `lane_env` (export variables in the child just before the CLI starts), `lane_model` (normalize
-`$MODEL`), `lane_ready` (an offline readiness test for `--list`). If the CLI cannot be held read-only by a
-documented flag, say `throwaway` and the runner does the rest. Then add its real error lines to
-`mmo_classify.py` if they do not classify already, and a test with a fake CLI.
+`$MODEL`), `lane_ready` (an offline readiness test for `--list`). Set `LANE_KEYS` to the space-separated
+environment variable names `~/.config/mmo/keys.env` (`$MMO_KEYS_FILE`) may pass into that lane's child shell
+(nothing else is exported unless `MMO_KEYS_ALL=1`). If the CLI cannot be held read-only by a documented flag,
+say `throwaway` and the runner does the rest. Then add its real error lines to `mmo_classify.py` if they do
+not classify already, and a test with a fake CLI.

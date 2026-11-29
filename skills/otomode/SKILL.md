@@ -34,9 +34,11 @@ removes it); it does nothing while otomode is off. For usage in the CLI use
 - denies delete, deploy, push and send commands (rm, git push, branch or
   worktree removal, reset --hard, kubectl/terraform/az/aws, ssh/scp, POST
   requests, gh pr/issue writes, publish, mail, `| sh`) and MCP tools named
-  send, post, delete, submit, upload and the like, logged for the end report.
-  Bash is judged by the commands that would run (echo and commit messages may
-  name them); unparseable lines and PowerShell by whole-text regex.
+  send, post, delete, submit, upload and the like (plus custom words or
+  regexes in `~/.config/mmo/otomode-block` or `$MMO_OTOMODE_BLOCK`), logged for
+  the end report. Bash is judged by the commands that would run (echo and
+  commit messages may name them); unparseable lines and PowerShell by
+  whole-text regex.
 
 Denial classes: `off_limits` (as designed), `question`, `allowlist_gap` (a
 prompt the start round did not allow; a compound command gets one suggested
@@ -200,7 +202,8 @@ Before each task: the usage gate (section 3) and the deadline check (past
    lane ending in `BLOCKED:` is not a failed try: set the task `blocked`, the
    reason in Notes and QUESTIONS.md. Otherwise run
    `TOOL mmo-check -C <worktree> --base otomode/<stamp> --cmd "<task check>" --allow <glob> --out <repo>/.otomode/T<n>.check.md`
-   (one `--allow` per `Files` glob; `--red` when the task adds tests) as one
+   (one `--allow` per `Files` glob; `--red` when the task adds tests;
+   `--strict-tests` when the task must not alter existing tests) as one
    simple command, and read the header line of the out file. Exit 0 pass: go
    to step 4. 1 fail, 4 timeout: a failed try. 3 policy (files outside
    `Files`, or protected): reject as a failed try, or keep it only with the

@@ -107,10 +107,12 @@ Code sub-agent worktrees start from the default branch unless the setting `workt
 ## What stops a lane that is stuck in a loop?
 
 The limits belong to the caller. Every `mmo-run` call has a hard timeout (`-t`). `--idle SECONDS` kills a lane
-that has printed nothing for that long (`status=stalled`), and `--max-turns` is passed to the CLIs that can cap
-turns. A lane that fails its check twice goes one tier up; in otomode a task is marked blocked after three tries
-and the run moves on. What the runner does not do is read a lane's tool calls to spot the same failing command
-repeated; a loop that keeps printing is caught by the timeout, not sooner.
+that has printed nothing for that long (`status=stalled`, exit 4), `--loop N` (`mmo_loop.py`) kills a
+JSON-streaming lane (`status=looping`, exit 4) when it repeats the same tool call or error line `N` times in a
+row (ignoring volatile ids, timestamps and intervening text events), and `--max-turns` is passed to the CLIs
+that can cap turns. Plain-text lanes are not covered by `--loop` and rely on `-t` and `--idle`. A lane that
+fails its check twice goes one tier up; in otomode a task is marked blocked after three tries and the run moves
+on.
 
 ## Which lanes are supported, and which were really run?
 

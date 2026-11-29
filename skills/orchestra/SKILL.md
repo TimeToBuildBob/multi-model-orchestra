@@ -58,7 +58,8 @@ limit and is replaced), say so in one line.
   ready lane of the same tier, and re-probe it later (`mmo-roster probe --lanes <lane>`).
 - Model ids the CLI has no default for go in a models file (`lane model` per line,
   `mmo-roster probe --models FILE`; without it probe reads `$MMO_MODELS` or `~/.config/mmo/models`,
-  see `models.example`); a lane is only READY with an id that answered.
+  see `models.example`); a lane is only READY with an id that answered. User tier overrides go in
+  `~/.config/mmo/tiers` (or `$MMO_TIERS`: `provider model tier` or `provider/model tier`).
 - A lane marked `docs-...` or `help-...` in `--list` has never answered here. The roster probe is its
   smoke test; do not route real work to a lane the roster has not seen answer.
 - Keep score: with `MMO_LOG=<file>` set, the runner and the checker log one line per run;
@@ -87,7 +88,10 @@ A lane sees only the brief. Write it so a stranger could do the job.
   not. A lane with no honest way out finds a dishonest one.
 - The report: at most ten lines (what changed, which files, the check's result). Anything longer goes
   into a notes file you name. You read the diff and the check, not a story.
-- Never put secrets, tokens or personal data into a brief. Briefs go to other vendors.
+- Never put secrets, tokens or personal data into a brief. Briefs go to other vendors; `mmo-run` scans
+  briefs before starting and refuses secret-like tokens unless `--allow-secrets` (or `MMO_ALLOW_SECRETS=1`)
+  is passed. API keys in `~/.config/mmo/keys.env` (`$MMO_KEYS_FILE`) are loaded only into the lane's own
+  child shell, scoped to that provider's `LANE_KEYS`.
 
 Templates: `templates/execute.md`, `templates/retry.md`, `templates/opinion.md`, `templates/bulk.md`.
 
@@ -101,6 +105,14 @@ git worktree add ../wt-auth -b lane/auth    # from the branch you are working on
 scripts/mmo-run codex -m gpt-6.1-sol -e high --mode rw -C ../wt-auth --base my-branch \
   --brief brief.md --out out/auth.md -t 1800 --idle 600
 scripts/mmo-run deepseek --mode ro --brief q.md --out out/ds.md
+```
+
+For a single-command worktree + run + check flow, `scripts/mmo-exec` creates the worktree from the
+current branch (if missing), runs `mmo-run --mode rw --base`, and then runs `mmo-check --base`:
+
+```bash
+scripts/mmo-exec codex --brief brief.md --cmd "go test ./internal/auth/..." --task auth-1 \
+  --allow "internal/auth/*" --red --strict-tests
 ```
 
 - `--mode ro` for anything that only reads. `--mode rw` refuses to run outside a linked git worktree,
@@ -123,13 +135,15 @@ scripts/mmo-run deepseek --mode ro --brief q.md --out out/ds.md
    `committed=yes` on a lane told not to commit, or `changed=0` on a writing job, is a reason to look.
 2. Run the check yourself, in the lane's worktree. A lane saying DONE proves nothing, and its FAILED is a claim just the same (a lane that cannot run commands cannot run the check): run `mmo-check` on the worktree before discarding the work.
    ```bash
-   scripts/mmo-check -C ../wt-auth --cmd "go test ./internal/auth/..." \
-     --allow "internal/auth/*" --red --out out/auth.check.md
+   scripts/mmo-check -C ../wt-auth --base my-branch --cmd "go test ./internal/auth/..." \
+     --allow "internal/auth/*" --red --strict-tests --out out/auth.check.md
    ```
    It runs the command, lists the files touched outside `--allow`, existing tests that were changed or
-   deleted, and changed dependency manifests. With `--red` it also runs the check on the base code
-   plus the new tests, where it must fail: a check that passes without the change proves nothing
-   about the change. (Read the red log: a missing dependency also fails.)
+   deleted, and changed dependency manifests. Deleting an existing test fails with exit 3 (`status=policy`)
+   unless `--allow-test-delete` is passed; `--strict-tests` also fails with exit 3 if any existing test
+   file was modified. With `--red` it also runs the check on the base code plus the new tests, where it
+   must fail: a check that passes without the change proves nothing about the change. (Read the red log: a
+   missing dependency also fails.)
 3. Read the whole diff. Reject edits outside the allowed files, weakened or deleted tests, inputs
    special-cased to satisfy a test, new dependencies, silenced warnings.
 4. For work that matters, a fresh reviewer that did not see the lane's reasoning: first "does the diff
@@ -138,7 +152,8 @@ scripts/mmo-run deepseek --mode ro --brief q.md --out out/ds.md
 5. For opinions: weigh arguments, not votes. Two models agreeing is a hint, not proof.
 6. Merge one lane at a time and run the quick check after each. Run the full suite after every few
    merges, not only at the end: two correct changes can break each other, and a small batch keeps
-   the culprit findable.
+   the culprit findable. When finished, `scripts/mmo-clean` (dry-run by default; `--apply` to remove)
+   safely cleans up clean, merged linked worktrees and `lane/*` branches.
 
 ## 6. When a lane fails
 

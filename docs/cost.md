@@ -41,7 +41,9 @@ numbers as a direction, not a forecast. Nothing below promises a saving beyond t
 6. **Use the council sparingly.** After each council, `mmo-score council-note --task ID --agreed` or
    `--split`. `mmo-score LOG --councils` counts them, and says so when at least 5 are noted and at least 80%
    agreed: the panel is mostly confirming.
-7. **Advisor.** Not covered here.
+7. **Ask a strong advisor sparingly.** `mmo-advise` caps each session (`MMO_SESSION`) at 6 consultations
+   and 60,000 brief characters by default (`--budget`, `--budget-chars`, `mmo-advise status` to check what is
+   left), caps replies with `--max-chars` (default 1500), and appends a `kind: "advise"` line to `MMO_LOG`.
 8. **Route by your own numbers.** `mmo-score LOG --routes` ranks lanes by first-try pass rate within each
    tier, only for lanes with at least 5 checked tasks. Below that it prints "not enough data (n=3)" and
    ranks nothing.

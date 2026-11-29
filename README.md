@@ -92,10 +92,12 @@ Or yourself. Needs bash, git, `timeout` and Python 3; on Windows, use Git Bash.
 ```bash
 git clone https://github.com/yatuk/multi-model-orchestra
 cd multi-model-orchestra
-./install.sh --link          # into ~/.claude/skills; --dir PATH for a project
+./install.sh --link                  # into ~/.claude/skills (--target agents for ~/.agents/skills, --dir PATH)
+./install.sh --force                 # replace existing installed directories (--uninstall to remove)
 ~/.claude/skills/orchestra/scripts/mmo-preflight
 ```
 
+`orchestra`, `council`, `advisor`, and the lane skills are host-agnostic (`--target agents|claude`); `otomode` hooks target Claude Code.
 `mmo-preflight` never calls a model. It tells you which lanes exist on this machine, so the conductor routes around the missing ones.
 For otomode, run `python ~/.claude/skills/otomode/scripts/otomode.py install` once to register its hook.
 
@@ -155,8 +157,10 @@ All of them: [good first issues](https://github.com/yatuk/multi-model-orchestra/
 
 ```
 skills/
-  orchestra/   SKILL.md, lanes.md, templates/, scripts/ (mmo-run, mmo-check, mmo-council, mmo-score,
-               mmo-cloud, mmo-preflight, providers/ with one file per lane)
+  orchestra/   SKILL.md, lanes.md, templates/, scripts/ (mmo-run, mmo-check, mmo-exec, mmo-clean,
+               mmo-council, mmo-advise, mmo-roster, mmo-score, mmo-cloud, mmo-preflight,
+               providers/ with one file per lane)
+  advisor/     SKILL.md
   council/     chatgpt-lane/  kimi-lane/  deepseek-lane/  cloud-lane/
   otomode/     SKILL.md, scripts/ (otomode.py: switch, hook, usage gate; statusline.py)
 bench/         run.sh, grade.py, tasks/, results/; ab/ for the A/B test
