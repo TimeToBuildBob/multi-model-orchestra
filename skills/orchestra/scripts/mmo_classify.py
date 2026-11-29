@@ -36,7 +36,7 @@ EXTRA_AUTH = re.compile(
 EXTRA_LIMIT = re.compile(
     r"exhausted your capacity|capacity exceeded|model_capacity_exhausted|"
     r"not included in your (weekly )?usage|credit balance is too low|resource_exhausted|"
-    r"overloaded_error|\b529\b", re.I)
+    r"overloaded_error", re.I)
 CODEX_ERR = re.compile(
     r"^\s*(error|warning: stream|stream error|unexpected status|exceeded retry|turn\.failed|"
     r"\{|\[?error)", re.I)
