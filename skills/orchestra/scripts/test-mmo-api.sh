@@ -19,8 +19,14 @@ export MMO_KEYS_FILE="$T/no-such-keys.env"
 
 # The fake server decides what to do from the model name in the request body.
 cat > "$T/server.py" <<'PYEOF'
-import json, sys
+import json, socketserver, sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
+
+class FastHTTPServer(HTTPServer):
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name = "127.0.0.1"
+        self.server_port = self.socket.getsockname()[1]
 
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
@@ -52,8 +58,9 @@ class H(BaseHTTPRequestHandler):
         else:
             self.reply(500, {"error": {"message": "boom"}})
 
-srv = HTTPServer(("127.0.0.1", 0), H)
-open(sys.argv[1], "w").write(str(srv.server_address[1]))
+srv = FastHTTPServer(("127.0.0.1", 0), H)
+with open(sys.argv[1], "w") as _f:
+    _f.write(str(srv.server_address[1]))
 srv.serve_forever()
 PYEOF
 : > "$T/seen"

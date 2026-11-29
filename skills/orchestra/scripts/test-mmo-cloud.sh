@@ -14,8 +14,13 @@ bad() { echo "FAIL $1"; sed 's/^/    /' "$T/out" "$T/err" 2>/dev/null; fail=1; }
 # The fake vendor: routes.json maps "METHOD /path" to a list of responses. Each request takes the
 # first one; the last one repeats. Every request is logged so a case can check what was sent.
 cat > "$T/server.py" <<'EOF'
-import json, sys, http.server
+import json, socketserver, sys, http.server
 routes, log, portfile = sys.argv[1:4]
+class FastHTTPServer(http.server.HTTPServer):
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name = "127.0.0.1"
+        self.server_port = self.socket.getsockname()[1]
 class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def handle_one(self):
@@ -37,8 +42,9 @@ class H(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.end_headers(); self.wfile.write(data)
     do_GET = do_POST = do_DELETE = handle_one
-s = http.server.HTTPServer(("127.0.0.1", 0), H)
-open(portfile, "w").write(str(s.server_port))
+s = FastHTTPServer(("127.0.0.1", 0), H)
+with open(portfile, "w") as _f:
+    _f.write(str(s.server_port))
 s.serve_forever()
 EOF
 echo '{}' > "$T/routes.json"

@@ -260,7 +260,13 @@ import os, signal, subprocess, sys
 secs = int(sys.argv[1])
 cmd = sys.argv[2:]
 kw = {"start_new_session": True} if hasattr(os, "setsid") else {}
-p = subprocess.Popen(cmd, **kw)
+try:
+    p = subprocess.Popen(cmd, **kw)
+except OSError:
+    if os.name == "nt":
+        p = subprocess.Popen(["sh", "-c", "exec \"$@\"", "sh"] + cmd, **kw)
+    else:
+        raise
 def _kill_proc(sig):
     try:
         if hasattr(os, "killpg") and hasattr(os, "setsid"):
