@@ -12,7 +12,7 @@ Effort (`-e`) is not passed to any of these CLIs.
 - Install: `curl -fsSL https://cli.devin.ai/install.sh | bash` (Windows: the PowerShell installer from the Devin CLI docs). This is the local agent. Windsurf's old CLI became this one, so there is no separate `windsurf` lane. The cloud Devin is a different thing (see [cloud.md](cloud.md)).
 - Sign in: `devin auth login`. The docs read did not name an API key variable for `-p` (`WINDSURF_API_KEY` is documented only for `devin acp`).
 - Model: `--model <id>` (or `DEVIN_MODEL`); `devin models` lists them.
-- Read-only: sandbox. `-t` is a tool allowlist; `-t read` leaves the `read` tool (plus `complete`), so the run cannot write. Seen on the 2026-11-29 run: asked to create a file under `-t read`, the model reported having only `read` and `complete` and no file appeared. rw passes no `-t`, and `-n` approves every tool call.
+- Read-only: throwaway. There is no read-only flag; plan mode is a slash command. In print mode a tool call that needs approval is denied and the run goes on to an answer. rw passes `--permission-mode dangerous`.
 - Gotchas: print mode fails in a folder it does not trust, so the adapter passes `--respect-workspace-trust false`. The permission mode names differ between the English and some translated docs (`dangerous` is documented in English); check `devin --help`. The prompt is an argument after `--`. The answer is plain text; no JSON shape is documented.
 
 ## codebuddy
@@ -48,8 +48,8 @@ Effort (`-e`) is not passed to any of these CLIs.
 - Install: `pipx install gptme` (Python 3.11.5 or newer).
 - Sign in: set `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` or `OPENROUTER_API_KEY` (others such as `GROQ_API_KEY` also work).
 - Model: `-m provider/model`, for example `groq/llama-3.3-70b-versatile`. Giving only a provider picks its recommended model.
-- Read-only: throwaway. `-n` implies `--no-confirm`, so every tool call is approved and nothing can hold it back. A tool allowlist exists (`-t`, `TOOL_ALLOWLIST`) but the tool names are not listed in the docs read, and `shell` can write.
-- Gotchas: `--output-format json` prints one JSON object per message, so the lane reads the last message with role `assistant` (the `gptme` parser in `mmo_extract.py`). The documented message fields are `role` and `content`. A missing model prints "Provider X requires specifying a model", which now classifies as a model error. Exit 1 means the task failed. The prompt is an argument. With a reasoning model the last assistant message can carry its `<think>` block and a closing `@complete(...): {}` tool call along with the answer.
+- Read-only: throwaway, plus a tool allowlist. `-t read` leaves the `read` tool (plus `complete`), so the run cannot write. Seen on the 2026-11-29 run: asked to create a file under `-t read`, the model reported having only `read` and `complete` and no file appeared. The runner still uses a throwaway worktree, so a gptme version where `-t` behaves differently cannot touch the working tree. With only `read` the model cannot list or search: a read-only brief has to name the files. rw passes no `-t`, and `-n` approves every tool call.
+- Gotchas: `--output-format json` prints one JSON object per message, so the lane reads the last message with role `assistant` (the `gptme` parser in `mmo_extract.py`). The documented message fields are `role` and `content`. A missing model prints "Provider X requires specifying a model", which now classifies as a model error. Exit 1 means the task failed. The prompt is an argument. With a reasoning model the last assistant message can carry its `<think>` block and a closing `@complete(...): {}` tool call along with the answer; the parser removes both.
 
 ## llm
 

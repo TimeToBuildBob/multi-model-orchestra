@@ -26,7 +26,7 @@ held, so read-only jobs run in a discarded worktree; `notools` = the lane cannot
 | `cline`, `kilo` | Cline and Kilo Code CLIs (bring your own provider) | throwaway | execution |
 | `vibe` | Mistral models through Mistral Vibe | throwaway | another family; caps on turns, price and time |
 | `crush`, `goose`, `aider`, `pi` | Open-source agents (bring your own provider or local model) | throwaway (pi: sandbox) | cheap or local execution |
-| `devin`, `codebuddy`, `letta`, `qoder`, `gptme` | Cognition's Devin CLI, Tencent CodeBuddy, Letta Code, Qoder CLI, gptme | throwaway (letta, gptme: sandbox) | execution on a plan or provider you already have; docs-only, never run (gptme: run 2026-11-29) |
+| `devin`, `codebuddy`, `letta`, `qoder`, `gptme` | Cognition's Devin CLI, Tencent CodeBuddy, Letta Code, Qoder CLI, gptme | throwaway (letta: sandbox) | execution on a plan or provider you already have; docs-only, never run (gptme: run 2026-11-29) |
 | `llm` | Simon Willison's `llm`: one model, no tools | notools | an extra opinion from any model an `llm` plugin reaches |
 | `api` | Any OpenAI-compatible endpoint, as `-m endpoint:model`: OpenRouter, DeepSeek, Moonshot, Z.ai, MiniMax, xAI, Mistral, Groq, Cerebras, Together, Fireworks, Gemini, local Ollama or LM Studio, or your own | notools | opinions, council seats, bulk labeling; the brief must carry everything |
 | `claude-deepseek`, `claude-kimi`, `claude-minimax` | Claude Code as the harness on that vendor's Anthropic-compatible endpoint | sandbox | a cheap model with Claude Code's tool limits (not supported by Anthropic) |

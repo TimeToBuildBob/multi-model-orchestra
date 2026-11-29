@@ -206,7 +206,10 @@ def gptme(raw: str) -> str:
             got = _as_text(ev.get("content"))
             if got.strip():
                 last = got
-    return last
+    # A reasoning model's message can carry its think block and gptme's closing tool-call line.
+    last = re.sub(r"<think>.*?</think>", "", last, flags=re.S)
+    last = re.sub(r"(?m)^@complete\([^)]*\):\s*\{.*\}\s*$", "", last)
+    return last.strip()
 
 
 PARSERS.update({"opencode": opencode, "qwen": qwen, "aider": aider, "gptme": gptme})

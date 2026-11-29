@@ -101,6 +101,7 @@ fake gptme 'case "${FAKE_MODE:-ok}" in
       echo "{\"role\":\"assistant\",\"content\":\"GPTME-OK\"}"
       echo "{\"role\":\"system\",\"content\":\"Ran command: ok\"}" ;;
   model) echo "Provider openai requires specifying a model" >&2; exit 1 ;;
+  think) echo "{\"role\":\"assistant\",\"content\":\"<think>\nplan\n</think>\nGPTME-OK\n\n@complete(call_1): {}\"}" ;;
   edit) echo x > gptme-wrote.txt
       echo "{\"role\":\"assistant\",\"content\":\"GPTME-OK\"}" ;;
 esac'
@@ -111,6 +112,11 @@ chk "gptme: the last assistant message is the answer, not the trailing system li
 lane gptme
 chk "gptme: no -m when no model given" 'lacks -m'
 chk "gptme ro: the -t read tool allowlist holds the run read-only" 'has -t && has read'
+FAKE_MODE=edit lane gptme; rc=$?
+chk "gptme ro: a write still lands in the throwaway dir and is reported" '[ $rc -eq 0 ] && header | grep -q "ro_violation=yes" && [ ! -e "$T/work/gptme-wrote.txt" ]'
+FAKE_MODE=think lane gptme
+chk "gptme: the think block and the closing @complete line are not part of the answer" 'status ok && [ "$(sed 1d "$T/out" | tr -d "
+")" = GPTME-OK ]'
 rwlane gptme
 chk "gptme rw: no tool allowlist (-n already approves everything)" 'has -n && lacks -y && lacks -t'
 FAKE_MODE=model lane gptme; rc=$?
