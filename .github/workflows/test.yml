@@ -33,7 +33,7 @@ jobs:
         run: |
           PY="$(command -v python3 || command -v python)"
           if ! "$PY" -c 'import sys' >/dev/null 2>&1; then PY="$(command -v python)"; fi
-          "$PY" -m pip install pytest
+          "$PY" -m pip install pytest tzdata
       - name: otomode tests
         shell: bash
         run: |

@@ -197,21 +197,7 @@ FAKE_ARGS="$T/big-xargs" FAKE_STDIN="$T/big-xstdin" run codex --brief "$T/bigbri
 if [ $rc -eq 0 ] && [ "$(tail -n 1 "$T/big-xargs")" = "-" ] && grep -q "Large prompt line" "$T/big-xstdin" && sed -n 2p "$T/out" | grep -qx "BIG-CODEX"; then ok "codex uses '-' and stdin for >7KB prompt"; else bad "codex adaptive stdin"; fi
 
 # --- portable Python timeout fallback (MMO_TIMEOUT_BIN=none) ---
-cat > "$T/slowsrv.py" <<'PYEOF'
-import sys, time
-from http.server import BaseHTTPRequestHandler, HTTPServer
-class H(BaseHTTPRequestHandler):
-    def log_message(self, *a): pass
-    def do_POST(self): time.sleep(10)
-s = HTTPServer(("127.0.0.1", 0), H)
-open(sys.argv[1], "w").write(str(s.server_port))
-s.handle_request()
-PYEOF
-"$PY" "$T/slowsrv.py" "$T/slowport" &
-SPID=$!
-for _ in $(seq 1 50); do [ -s "$T/slowport" ] && break; sleep 0.1; done
-MMO_TIMEOUT_BIN=none MMO_API_FAKE_URL="http://127.0.0.1:$(cat "$T/slowport")/v1" MMO_API_FAKE_KEY=k run api --brief "$T/brief" -m FAKE:m -t 1; rc=$?
-kill "$SPID" 2>/dev/null || true
+MMO_TIMEOUT_BIN=none FAKE_MODE=hang run grok --brief "$T/brief" -C "$T/main" -t 1; rc=$?
 if [ $rc -eq 4 ] && header | grep -q "status=timeout"; then ok "python timeout wrapper enforces -t"; else bad "python timeout wrapper ($rc)"; fi
 
 exit $fail

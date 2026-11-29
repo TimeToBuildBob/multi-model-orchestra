@@ -94,9 +94,27 @@ done
 [ "$MOMENT" = done ] && [ -z "$DIFF_REF" ] && [ ${#EVIDENCE[@]} -eq 0 ] && die "done needs the change: --diff REF or --evidence FILE"
 [ -n "$STATE" ] || STATE="$DIR/.mmo/advise.json"
 
+run_timed() {
+  local secs="$1"; shift
+  if command -v timeout >/dev/null 2>&1; then
+    timeout "$secs" "$@"
+  elif command -v gtimeout >/dev/null 2>&1; then
+    gtimeout "$secs" "$@"
+  else
+    "$PY" -c '
+import subprocess, sys
+try:
+    r = subprocess.run(sys.argv[2:], timeout=int(sys.argv[1]))
+    sys.exit(r.returncode if r.returncode >= 0 else 128 - r.returncode)
+except subprocess.TimeoutExpired:
+    sys.exit(124)
+' "$secs" "$@"
+  fi
+}
+
 # What each lane is: the READ-ONLY column of mmo-run --list (notools = no tools at all).
 # Read once, here: lane_kind runs in subshells, which could not keep a lazy cache.
-LISTING="$(timeout 60 bash "$HERE/mmo-run" --list 2>/dev/null || true)"
+LISTING="$(run_timed 60 bash "$HERE/mmo-run" --list 2>/dev/null || true)"
 lane_kind() { # lane spec -> notools | sandbox | throwaway | unknown
   local k; k="$(printf '%s\n' "$LISTING" | awk -v p="${1%%:*}" '$1 == p { print $4; exit }')"
   echo "${k:-unknown}"
@@ -111,7 +129,7 @@ else
   if [ -f "$HERE/mmo-roster" ]; then ROSTER="$HERE/mmo-roster"
   elif command -v mmo-roster >/dev/null 2>&1; then ROSTER="$(command -v mmo-roster)"; fi
   if [ -n "$ROSTER" ]; then
-    CANDS="$(timeout 60 bash "$ROSTER" ready --tier strong 2>/dev/null | grep -v '^[[:space:]]*#' | grep '[^[:space:]]' \
+    CANDS="$(run_timed 60 bash "$ROSTER" ready --tier strong 2>/dev/null | grep -v '^[[:space:]]*#' | grep '[^[:space:]]' \
       | awk '{ if (NF >= 2 && $1 !~ /:/) print $1 ":" $2; else print $1 }' || true)"
     LANE="$(printf '%s\n' "$CANDS" | head -1)"
     # A lane with no tools is a guarantee, not a request: take the first such lane when one is ready.

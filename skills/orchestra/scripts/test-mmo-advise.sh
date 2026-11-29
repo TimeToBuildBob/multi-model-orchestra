@@ -227,7 +227,9 @@ wait
 rcs="$(sort "$T/p1" "$T/p2" | tr '\n' ' ')"
 if [ "$rcs" = "0 10 " ] && grep -q '"lk": 1' "$T/repo/.mmo/advise.json"; then ok "two parallel calls with budget 1 make one consultation"; else bad "two parallel calls with budget 1 make one consultation ($rcs)"; fi
 if [ ! -e "$T/repo/.mmo/advise.json.lock" ]; then ok "the lock folder is gone after a run"; else bad "the lock folder is gone after a run"; fi
-mkdir "$T/repo/.mmo/advise.json.lock"; touch -d '3 minutes ago' "$T/repo/.mmo/advise.json.lock"
+mkdir "$T/repo/.mmo/advise.json.lock"
+"${PYBIN:-python3}" -c 'import os,sys,time; t=time.time()-180; os.utime(sys.argv[1],(t,t))' "$T/repo/.mmo/advise.json.lock" 2>/dev/null \
+  || python -c 'import os,sys,time; t=time.time()-180; os.utime(sys.argv[1],(t,t))' "$T/repo/.mmo/advise.json.lock"
 MMO_SESSION=stale adv --moment plan --question "$T/q" --lane auggie
 if [ $rc -eq 0 ] && has "$T/stderr" "stale lock" && [ ! -e "$T/repo/.mmo/advise.json.lock" ]; then ok "a stale lock is broken with a warning"; else bad "a stale lock is broken with a warning"; fi
 if "${PYBIN:-python3}" -c 'import json,sys; json.load(open(sys.argv[1]))' "$T/repo/.mmo/advise.json" 2>/dev/null \
