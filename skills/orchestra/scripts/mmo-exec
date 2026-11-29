@@ -1,0 +1,154 @@
+#!/usr/bin/env bash
+# mmo-exec: deterministic single-command wrapper around worktree -> mmo-run -> mmo-check.
+#
+#   mmo-exec <provider> --brief FILE --cmd "CHECK CMD" --task ID
+#            [--repo DIR] [--base REF] [--worktree DIR] [--branch NAME] [--out-dir DIR]
+#            [-m MODEL] [-e EFFORT] [-t SECONDS] [--idle SECONDS] [--loop N]
+#            [--max-turns N] [--max-cost USD]
+#            [--allow GLOB]... [--protect GLOB]... [--red] [--strict-tests] [--allow-secrets]
+#
+# Defaults:
+#   --repo      $PWD
+#   --base      current branch of --repo (or commit SHA if detached)
+#   --worktree  <repo-parent>/wt-<provider>-<task>
+#   --branch    lane/<task> (sanitized)
+#   --out-dir   <repo>/.mmo
+#
+# If --worktree does not exist yet, creates it from --base on --branch. If it already exists,
+# passes --base to mmo-run so stale worktrees fail with exit 9.
+# Skips mmo-check when mmo-run fails (exiting with mmo-run's code); otherwise runs mmo-check
+# with --base pinned and exits with mmo-check's code (0 pass, 1 fail, 3 policy, 4 timeout, 5 not-red).
+set -uo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+die() { echo "mmo-exec: $*" >&2; exit 2; }
+need_arg() { [ "$1" -ge 2 ] || die "$2 requires an argument"; }
+
+if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
+  sed -n '2,20p' "$0"
+  exit 0
+fi
+
+[ $# -ge 1 ] || die "usage: mmo-exec <provider> --brief FILE --cmd \"CHECK CMD\" --task ID [options]"
+PROVIDER="$1"; shift
+case "$PROVIDER" in *[!a-z0-9_-]*|"") die "invalid provider: $PROVIDER" ;; esac
+
+BRIEF=""; CMD=""; TASK=""; REPO="$PWD"; BASE=""; WT=""; BRANCH=""; OUT_DIR=""
+MODEL=""; EFFORT=""; TIMEOUT=""; IDLE=""; LOOP=""; MAX_TURNS=""; MAX_COST=""
+ALLOW=(); PROTECT=(); RED=0; STRICT_TESTS=0; ALLOW_SECRETS=0
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --brief) need_arg $# "$1"; BRIEF="$2"; shift 2 ;;
+    --cmd) need_arg $# "$1"; CMD="$2"; shift 2 ;;
+    --task) need_arg $# "$1"; TASK="$2"; shift 2 ;;
+    --repo) need_arg $# "$1"; REPO="$2"; shift 2 ;;
+    --base) need_arg $# "$1"; BASE="$2"; shift 2 ;;
+    --worktree) need_arg $# "$1"; WT="$2"; shift 2 ;;
+    --branch) need_arg $# "$1"; BRANCH="$2"; shift 2 ;;
+    --out-dir) need_arg $# "$1"; OUT_DIR="$2"; shift 2 ;;
+    -m) need_arg $# "$1"; MODEL="$2"; shift 2 ;;
+    -e) need_arg $# "$1"; EFFORT="$2"; shift 2 ;;
+    -t) need_arg $# "$1"; TIMEOUT="$2"; shift 2 ;;
+    --idle) need_arg $# "$1"; IDLE="$2"; shift 2 ;;
+    --loop) need_arg $# "$1"; LOOP="$2"; shift 2 ;;
+    --max-turns) need_arg $# "$1"; MAX_TURNS="$2"; shift 2 ;;
+    --max-cost) need_arg $# "$1"; MAX_COST="$2"; shift 2 ;;
+    --allow) need_arg $# "$1"; ALLOW+=("$2"); shift 2 ;;
+    --protect) need_arg $# "$1"; PROTECT+=("$2"); shift 2 ;;
+    --red) RED=1; shift ;;
+    --strict-tests) STRICT_TESTS=1; shift ;;
+    --allow-secrets) ALLOW_SECRETS=1; shift ;;
+    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+    *) die "unknown option: $1" ;;
+  esac
+done
+
+[ -n "$BRIEF" ] && [ -s "$BRIEF" ] || die "--brief must name a non-empty file"
+[ -n "$CMD" ] || die "--cmd is required"
+[ -n "$TASK" ] || die "--task is required"
+[ -d "$REPO" ] || die "--repo $REPO is not a directory"
+git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1 || die "--repo $REPO is not a git repository"
+
+REPO_ABS="$(cd "$REPO" && pwd)"
+REPO_PARENT="$(dirname "$REPO_ABS")"
+
+if [ -z "$BASE" ]; then
+  BASE="$(git -C "$REPO_ABS" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+  if [ -z "$BASE" ] || [ "$BASE" = "HEAD" ]; then
+    BASE="$(git -C "$REPO_ABS" rev-parse HEAD 2>/dev/null || true)"
+  fi
+  [ -n "$BASE" ] || die "could not resolve base ref in $REPO_ABS"
+fi
+
+SAFE_TASK="$(printf '%s' "$TASK" | sed 's/[^A-Za-z0-9_-]/-/g; s/--*/-/g; s/^-//; s/-$//')"
+[ -n "$SAFE_TASK" ] || SAFE_TASK="task"
+
+[ -n "$WT" ] || WT="$REPO_PARENT/wt-$PROVIDER-$SAFE_TASK"
+[ -n "$BRANCH" ] || BRANCH="lane/$SAFE_TASK"
+[ -n "$OUT_DIR" ] || OUT_DIR="$REPO_ABS/.mmo"
+mkdir -p "$OUT_DIR" || die "could not create --out-dir $OUT_DIR"
+
+OUT_FILE="$OUT_DIR/$SAFE_TASK.out.md"
+CHECK_FILE="$OUT_DIR/$SAFE_TASK.check.md"
+
+if [ ! -e "$WT" ]; then
+  git -C "$REPO_ABS" worktree add -q "$WT" -b "$BRANCH" "$BASE" || die "failed to create worktree $WT from $BASE"
+else
+  [ -d "$WT" ] || die "--worktree $WT exists and is not a directory"
+  ACTUAL_BRANCH="$(git -C "$WT" symbolic-ref --short -q HEAD 2>/dev/null || true)"
+  [ -n "$ACTUAL_BRANCH" ] && BRANCH="$ACTUAL_BRANCH"
+fi
+
+extract_status() {
+  local file="$1" fallback="$2" hdr=""
+  if [ -f "$file" ]; then
+    IFS= read -r hdr < "$file" || true
+    case "$hdr" in
+      *" status="*)
+        hdr="${hdr#* status=}"
+        printf '%s' "${hdr%% *}"
+        return 0
+        ;;
+    esac
+  fi
+  printf '%s' "$fallback"
+}
+
+RUN_ARGS=("$PROVIDER" --mode rw -C "$WT" --base "$BASE" --brief "$BRIEF" --out "$OUT_FILE")
+[ -n "$MODEL" ] && RUN_ARGS+=(-m "$MODEL")
+[ -n "$EFFORT" ] && RUN_ARGS+=(-e "$EFFORT")
+[ -n "$TIMEOUT" ] && RUN_ARGS+=(-t "$TIMEOUT")
+[ -n "$IDLE" ] && RUN_ARGS+=(--idle "$IDLE")
+[ -n "$LOOP" ] && RUN_ARGS+=(--loop "$LOOP")
+[ -n "$MAX_TURNS" ] && RUN_ARGS+=(--max-turns "$MAX_TURNS")
+[ -n "$MAX_COST" ] && RUN_ARGS+=(--max-cost "$MAX_COST")
+[ "$ALLOW_SECRETS" -eq 1 ] && RUN_ARGS+=(--allow-secrets)
+
+MMO_TASK="$TASK" bash "$HERE/mmo-run" "${RUN_ARGS[@]}"
+run_rc=$?
+
+if [ $run_rc -ne 0 ]; then
+  fallback="failed"
+  [ $run_rc -eq 2 ] && fallback="usage"
+  run_status="$(extract_status "$OUT_FILE" "$fallback")"
+  printf '<!-- mmo-exec task=%s provider=%s run_status=%s run_exit=%s check_status=skipped worktree=%s branch=%s out=%s -->\n' \
+    "$TASK" "$PROVIDER" "$run_status" "$run_rc" "$WT" "$BRANCH" "$OUT_FILE"
+  exit $run_rc
+fi
+
+CHECK_ARGS=(-C "$WT" --base "$BASE" --cmd "$CMD" --out "$CHECK_FILE")
+[ -n "$TIMEOUT" ] && CHECK_ARGS+=(-t "$TIMEOUT")
+for g in ${ALLOW[@]+"${ALLOW[@]}"}; do CHECK_ARGS+=(--allow "$g"); done
+for g in ${PROTECT[@]+"${PROTECT[@]}"}; do CHECK_ARGS+=(--protect "$g"); done
+[ "$RED" -eq 1 ] && CHECK_ARGS+=(--red)
+[ "$STRICT_TESTS" -eq 1 ] && CHECK_ARGS+=(--strict-tests)
+
+MMO_TASK="$TASK" bash "$HERE/mmo-check" "${CHECK_ARGS[@]}"
+check_rc=$?
+
+check_status="$(extract_status "$CHECK_FILE" "fail")"
+printf '<!-- mmo-exec task=%s provider=%s run_status=ok check_status=%s check_exit=%s worktree=%s branch=%s out=%s check=%s -->\n' \
+  "$TASK" "$PROVIDER" "$check_status" "$check_rc" "$WT" "$BRANCH" "$OUT_FILE" "$CHECK_FILE"
+printf 'worktree: %s (%s)\nout: %s\ncheck: %s\n' "$WT" "$BRANCH" "$OUT_FILE" "$CHECK_FILE"
+exit $check_rc
