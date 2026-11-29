@@ -101,7 +101,7 @@ fake gptme 'case "${FAKE_MODE:-ok}" in
       echo "{\"role\":\"assistant\",\"content\":\"GPTME-OK\"}"
       echo "{\"role\":\"system\",\"content\":\"Ran command: ok\"}" ;;
   model) echo "Provider openai requires specifying a model" >&2; exit 1 ;;
-  think) echo "{\"role\":\"assistant\",\"content\":\"<think>\nplan\n</think>\nGPTME-OK\n\n@complete(call_1): {}\"}" ;;
+  think) printf "%s\n" "{\"role\":\"assistant\",\"content\":\"<think>\nplan\n</think>\nGPTME-OK\n\n@complete(call_1): {}\"}" ;;
   edit) echo x > gptme-wrote.txt
       echo "{\"role\":\"assistant\",\"content\":\"GPTME-OK\"}" ;;
 esac'
