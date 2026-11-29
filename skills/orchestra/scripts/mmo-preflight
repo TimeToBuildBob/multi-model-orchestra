@@ -7,11 +7,22 @@ ok=0
 row() { printf '  %-10s %-8s %s\n' "$1" "$2" "$3"; }
 
 echo "multi-model-orchestra preflight (offline)"
-for bin in git timeout; do
-  if command -v "$bin" >/dev/null; then row "$bin" ok "$(command -v "$bin")"; else row "$bin" MISSING "required"; ok=1; fi
+if command -v git >/dev/null 2>&1; then row git ok "$(command -v git)"; else row git MISSING "required"; ok=1; fi
+
+PY=""
+for _p in python3 python; do
+  if command -v "$_p" >/dev/null 2>&1 && "$_p" -c 'import sys' >/dev/null 2>&1; then
+    PY="$_p"; break
+  fi
 done
-if command -v python3 >/dev/null || command -v python >/dev/null; then row python ok "$( (python3 --version || python --version) 2>&1 | head -1)"
+if [ -n "$PY" ]; then row python ok "$("$PY" --version 2>&1 | head -1)"
 else row python MISSING "required to read lane output"; ok=1; fi
+
+if command -v timeout >/dev/null 2>&1; then row timeout ok "$(command -v timeout)"
+elif command -v gtimeout >/dev/null 2>&1; then row gtimeout ok "$(command -v gtimeout)"
+elif [ -n "$PY" ]; then row timeout fallback "using Python timeout fallback (install coreutils for gtimeout)"
+else row timeout MISSING "required (no timeout, gtimeout, or python)"; ok=1
+fi
 
 echo "lanes (ok = CLI found, setup = found but not configured, absent = not installed)"
 bash "$HERE/mmo-run" --list | sed 's/^/  /'

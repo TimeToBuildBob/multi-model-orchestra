@@ -17,35 +17,56 @@ permissions:
 
 jobs:
   offline:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - name: Install pytest
-        run: python -m pip install pytest
+        shell: bash
+        run: |
+          PY="$(command -v python3 || command -v python)"
+          if ! "$PY" -c 'import sys' >/dev/null 2>&1; then PY="$(command -v python)"; fi
+          "$PY" -m pip install pytest
       - name: otomode tests
-        run: python -m pytest skills/otomode/scripts skills/orchestra/scripts/test_mmo_model_guard.py skills/orchestra/scripts/test_mmo_limit.py -q
+        shell: bash
+        run: |
+          PY="$(command -v python3 || command -v python)"
+          if ! "$PY" -c 'import sys' >/dev/null 2>&1; then PY="$(command -v python)"; fi
+          "$PY" -m pytest skills/otomode/scripts skills/orchestra/scripts/test_mmo_model_guard.py skills/orchestra/scripts/test_mmo_limit.py -q
       - name: Runner, checker and lane tests
+        shell: bash
         run: |
           git config --global user.email ci@example.com
           git config --global user.name ci
           git config --global init.defaultBranch main
-          for t in classify run check lessons lanes-1 lanes-2 api cloud roster lanes-3 score advise usage tiers; do
-            echo "== $t"; bash skills/orchestra/scripts/test-mmo-$t.sh || exit 1
+          git config --global core.autocrlf false
+          for t in classify run check clean council exec lessons lanes-1 lanes-2 api cloud roster lanes-3 score advise usage tiers; do
+            echo "== $t"; bash "skills/orchestra/scripts/test-mmo-$t.sh" || exit 1
           done
       - name: Benchmark tests
+        shell: bash
         run: |
           echo "== bench parse"; bash bench/test-run-parse.sh || exit 1
           echo "== bench grade"; bash bench/test-grade.sh || exit 1
       - name: Python syntax
-        run: python -m py_compile skills/orchestra/scripts/mmo_loop.py
+        shell: bash
+        run: |
+          PY="$(command -v python3 || command -v python)"
+          if ! "$PY" -c 'import sys' >/dev/null 2>&1; then PY="$(command -v python)"; fi
+          "$PY" -m py_compile skills/orchestra/scripts/mmo_*.py skills/otomode/scripts/*.py
       - name: Shell syntax
+        shell: bash
         run: |
           for f in skills/orchestra/scripts/mmo-* skills/orchestra/scripts/test-mmo-*.sh \
                    skills/orchestra/scripts/providers/*.sh bench/run.sh bench/test-run-parse.sh \
                    bench/test-grade.sh install.sh; do
+            case "$f" in *.py|*.pyc) continue ;; esac
             bash -n "$f" && echo "ok $f" || exit 1
           done
