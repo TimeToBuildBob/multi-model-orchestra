@@ -55,6 +55,9 @@ check "gemini resource exhausted" limit gemini "$T/brief" "$T/e11"
 
 printf 'Error: invalid_api_key provided for provider
 ' > "$T/e12"
+printf 'Error: {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}} 529\n' > "$T/e12a"
+check "anthropic overloaded_error" limit claude "$T/brief" "$T/e12a"
+
 check "invalid_api_key auth error" auth codex "$T/brief" "$T/e12"
 
 # A looser key phrase must not win over a message that is really about the model or the quota.
