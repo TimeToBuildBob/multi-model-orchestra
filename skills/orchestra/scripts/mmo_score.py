@@ -18,6 +18,16 @@ import sys
 from collections import OrderedDict
 
 
+def as_run(ev):
+    """Normalize 'run' and otomode 'lane' events to (provider, model, status, seconds)."""
+    kind = ev.get("kind")
+    if kind == "run":
+        return ev.get("provider"), ev.get("model"), ev.get("status"), int(ev.get("seconds") or 0)
+    if kind == "lane":
+        return "claude-agent", ev.get("lane") or "unknown", "ok", 0
+    return None
+
+
 def score(lines):
     lanes = OrderedDict()   # "provider/model" -> counters
     last_lane = {}          # task -> lane of its latest run
@@ -28,15 +38,17 @@ def score(lines):
         except ValueError:
             continue
         task = ev.get("task") or ""
-        if ev.get("kind") == "run":
-            lane = "%s/%s" % (ev.get("provider"), ev.get("model"))
+        r = as_run(ev)
+        if r:
+            provider, model, status, seconds = r
+            lane = "%s/%s" % (provider, model)
             c = lanes.setdefault(lane, {"runs": 0, "ok": 0, "seconds": 0, "checked": 0, "first_pass": 0, "bad": {}})
             c["runs"] += 1
-            c["seconds"] += int(ev.get("seconds") or 0)
-            if ev.get("status") == "ok":
+            c["seconds"] += seconds
+            if status == "ok":
                 c["ok"] += 1
             else:
-                c["bad"][ev.get("status")] = c["bad"].get(ev.get("status"), 0) + 1
+                c["bad"][status] = c["bad"].get(status, 0) + 1
             if task:
                 last_lane[task] = lane
         elif ev.get("kind") == "check" and task in last_lane:
@@ -97,23 +109,23 @@ def council_summary(events):
 
 
 def share(events):
-    runs = [e for e in events if e.get("kind") == "run"]
+    runs = [r for r in (as_run(e) for e in events) if r]
     lines = []
     if runs:
         fam = OrderedDict()
-        for e in runs:
-            name = "Claude" if is_claude(e.get("provider")) else str(e.get("provider"))
+        for provider, _model, _status, seconds in runs:
+            name = "Claude" if is_claude(provider) else str(provider)
             c = fam.setdefault(name, [0, 0])
             c[0] += 1
-            c[1] += int(e.get("seconds") or 0)
+            c[1] += seconds
         total_s = sum(c[1] for c in fam.values())
         lines.append("%-24s %5s %7s %8s %7s" % ("FAMILY", "RUNS", "RUN %", "SECONDS", "SEC %"))
         for name, (n, sec) in sorted(fam.items(), key=lambda kv: -kv[1][0]):
             lines.append("%-24s %5d %6d%% %8d %6s" % (
                 name, n, round(100.0 * n / len(runs)), sec, ("%d%%" % round(100.0 * sec / total_s)) if total_s else "-"))
         claude_n = fam.get("Claude", [0, 0])[0]
-        answered = sorted({str(e.get("provider")) for e in runs
-                           if not is_claude(e.get("provider")) and e.get("status") == "ok"})
+        answered = sorted({str(provider) for provider, _model, status, _seconds in runs
+                           if not is_claude(provider) and status == "ok"})
         if len(runs) >= 10 and claude_n * 100 > 80 * len(runs) and answered:
             lines.append("Most work went to Claude although these lanes answered: %s." % ", ".join(answered))
     else:
@@ -128,10 +140,12 @@ def task_report(events, task):
     for e in events:
         if e.get("task") != task:
             continue
-        if e.get("kind") == "run":
-            lane = "%s/%s" % (e.get("provider"), e.get("model"))
-            last = (e.get("provider"), e.get("model"), e.get("status"))
-            rows.append("run    %-40s %-8s %ss" % (lane, e.get("status"), int(e.get("seconds") or 0)))
+        r = as_run(e)
+        if r:
+            provider, model, status, seconds = r
+            lane = "%s/%s" % (provider, model)
+            last = (provider, model, status)
+            rows.append("run    %-40s %-8s %ss" % (lane, status, seconds))
         elif e.get("kind") == "check":
             rows.append("check  %s" % e.get("status"))
             if e.get("status") != "pass" and lane:

@@ -4,7 +4,7 @@
                                 [--no-subagents] [--write] [--write-timeout SECONDS]
     python mmo_roster.py show   [--file FILE] [--max-age HOURS]
     python mmo_roster.py ready  --tier TIER [--for write] [--file FILE] [--max-age HOURS]
-    python mmo_roster.py lineup [--file FILE] [--max-age HOURS]
+    python mmo_roster.py lineup [--file FILE] [--max-age HOURS] [--host-family FAMILY]
 
 `mmo-run --list` only says a CLI is installed. A probe sends one tiny read-only brief per lane and
 model, once, so a lane that is out of credit, signed out or given a stale model id shows up before
@@ -59,7 +59,7 @@ FIX = {  # the wording of docs/failures.md: what to do
     "needs-model": "This lane has no default model: add a line `<lane> <model id>` to the models file and probe again",
     "timeout": "Probe again with a longer -t; if it repeats, the CLI is waiting on a sign-in or an update",
     "failed": "Read the error line and run the lane once by hand with a one-line brief",
-    "setup": "The CLI is installed but not configured; see docs/lanes/<lane>.md",
+    "setup": "The CLI is installed but not configured; see docs/lanes/README.md",
 }
 EXIT_STATUS = {0: "ok", 3: "failed", 4: "timeout", 5: "failed", 6: "limit", 7: "auth", 8: "model"}
 
@@ -268,6 +268,9 @@ def probe(opts):
         keep = [r for r in old["lanes"] if r["lane"] not in want and not (fresh_sub and r["kind"] == "subagent")]
         results = keep + results
     roster = {"version": 1, "lanes": results}
+    host_family = opts.get("--host-family") or os.environ.get("MMO_HOST_FAMILY")
+    if host_family:
+        roster["host_family"] = host_family
     add_pass_rates(roster)
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     with open(out, "w", encoding="utf-8") as f:
@@ -292,7 +295,8 @@ def add_pass_rates(roster):
             if not task:
                 continue
             if ev.get("kind") == "run":
-                last[task] = "%s %s" % (ev.get("provider"), ev.get("model"))
+                prov = ev.get("provider")
+                last[task] = "%s %s" % ("subagent" if prov == "claude-agent" else prov, ev.get("model"))
             elif ev.get("kind") == "lane":  # otomode records Claude sub-agent launches this way
                 last[task] = "subagent %s" % ev.get("lane")
             elif ev.get("kind") == "check" and task in last and task not in seen:
@@ -403,8 +407,9 @@ def print_table(roster):
               "READY" if r["ready"] else r["status"], r["seconds"], r.get("pass", "-"), write_cell(r), why.strip(". ")))
 
 
-def lineup(roster):
+def lineup(roster, host_family=None):
     """A short block to tell the user which models will play which part."""
+    host = host_family or os.environ.get("MMO_HOST_FAMILY") or roster.get("host_family") or "anthropic"
     lines = ["Lineup (roster %.1f h old):" % age_hours(roster)]
     for tier, label in (("strong", "strong"), ("middle", "middle"), ("cheap", "cheap"), ("bulk", "bulk")):
         rows = ranked(roster, tier)
@@ -414,8 +419,9 @@ def lineup(roster):
         else:
             lines.append("  %s: nothing ready" % label)
     # Second opinion: another family than the conductor's, a strong or middle lane first.
-    other = [r for t in ("strong", "middle", "opinion", "cheap") for r in ranked(roster, t) if r["family"] != "anthropic"]
-    lines.append("  second opinion: %s" % (labelled(other[0]) if other else "nothing ready outside Claude"))
+    other = [r for t in ("strong", "middle", "opinion", "cheap") for r in ranked(roster, t) if r["family"] != host]
+    other_msg = "nothing ready outside Claude" if host == "anthropic" else "nothing ready outside %s" % host
+    lines.append("  second opinion: %s" % (labelled(other[0]) if other else other_msg))
     down = [r for r in roster["lanes"] if not r["ready"] and r["status"] != "absent"]
     if down:
         lines.append("  not usable now: " + ", ".join("%s (%s)" % (r["lane"], reason(r)) for r in down))
@@ -454,7 +460,7 @@ def main():
     if cmd == "show":
         print_table(roster)
     elif cmd == "lineup":
-        print(lineup(roster))
+        print(lineup(roster, opts.get("--host-family")))
     else:
         tier = opts.get("--tier")
         if tier not in TIERS:

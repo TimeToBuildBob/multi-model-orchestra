@@ -5,10 +5,12 @@
     tier_of("grok", "grok-4.9")       -> "middle"   (no row for the id: the lane default)
     tier_of("grok", "x", default=False) -> "unknown"  (mmo-score: no guess for an id the table lacks)
 
-Order of decision: the first matching MODEL row (provider regex + model-name regex), then, when
-default=True, the lane default, then "unknown". Tiers: strong, middle, cheap, bulk. Edit this file
-and nothing else to place a new model. Run `python mmo_tiers.py` to print a few probes.
+Order of decision: user tier overrides ($MMO_TIERS or ~/.config/mmo/tiers), then the first matching
+MODEL row (provider regex + model-name regex), then, when default=True, the lane default, then
+"unknown". Tiers: strong, middle, cheap, bulk. Run `python mmo_tiers.py` to print a few probes.
 """
+import fnmatch
+import os
 import re
 
 TIERS = ["bulk", "cheap", "middle", "strong"]  # lowest first; mmo-score escalates along this list
@@ -46,10 +48,56 @@ LANE_NOTE = {"api": "opinion or bulk only: no tools, the brief must carry everyt
              "llm": "opinion or bulk only: no tools, the brief must carry everything"}
 
 
+def _native(path):
+    """Git Bash hands Windows Python /c/... paths; make them openable."""
+    if os.name == "nt" and path and re.match(r"^/[a-zA-Z]/", path):
+        return path[1].upper() + ":" + path[2:]
+    return path
+
+
+def _tiers_path():
+    path = _native(os.environ.get("MMO_TIERS") or "")
+    if not path:
+        home = _native(os.environ.get("HOME") or "") or os.path.expanduser("~")
+        path = os.path.join(home, ".config", "mmo", "tiers")
+    return path
+
+
+def read_user_tiers(path=None):
+    """Parse user tier overrides from $MMO_TIERS or ~/.config/mmo/tiers."""
+    path = _native(path) if path is not None else _tiers_path()
+    if not path or not os.path.isfile(path):
+        return []
+    rows = []
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for raw in f:
+                parts = raw.split("#", 1)[0].split()
+                if len(parts) == 2:
+                    prov_glob, sep, model_glob = parts[0].partition("/")
+                    if not sep:
+                        continue
+                    tier = parts[1]
+                elif len(parts) == 3:
+                    prov_glob, model_glob, tier = parts
+                else:
+                    continue
+                if not prov_glob or not model_glob or tier not in TIERS:
+                    continue
+                rows.append((prov_glob.lower(), model_glob.lower(), tier))
+    except OSError:
+        return []
+    return rows
+
+
 def tier_of(provider, model, default=True):
     """strong, middle, cheap or bulk; "unknown" when nothing says."""
     provider, model = provider or "", (model or "").lower()
     if model:
+        prov_l = provider.lower()
+        for prov_glob, model_glob, tier in read_user_tiers():
+            if fnmatch.fnmatchcase(prov_l, prov_glob) and fnmatch.fnmatchcase(model, model_glob):
+                return tier
         for prov_re, model_re, tier in MODEL_TIER:
             if re.search(prov_re, provider) and re.search(model_re, model):
                 return tier

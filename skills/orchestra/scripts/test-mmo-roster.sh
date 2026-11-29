@@ -10,7 +10,8 @@ bad() { echo "FAIL $1"; [ -f "$T/stdout" ] && sed 's/^/    /' "$T/stdout"; fail=
 
 # The runner copy: real mmo-run, real extractor and classifier, only fake providers next to it.
 mkdir -p "$T/runner/providers" "$T/bin" "$T/home"
-cp "$HERE/mmo-run" "$HERE/mmo_extract.py" "$HERE/mmo_classify.py" "$T/runner/"
+cp "$HERE/mmo-run" "$T/runner/"
+for f in "$HERE"/mmo_*.py; do [ -f "$f" ] && cp "$f" "$T/runner/"; done
 export MMO_RUN="$T/runner/mmo-run"
 prov() { # lane, default model, read-only kind
   cat > "$T/runner/providers/$1.sh" <<P
@@ -66,7 +67,7 @@ roster lineup --file "$R"; rc=$?
 n=$(wc -l < "$T/stdout" | tr -d ' ')
 if [ $rc -eq 0 ] && [ "$n" -le 8 ] && grep -q "cheap: fakeok m1" "$T/stdout" \
    && grep -q "strong: Claude opus (sub-agent)" "$T/stdout" && grep -q "second opinion: fakeok m1" "$T/stdout" \
-   && grep -q "fakelimit (limit until Dec 3rd, 2026 9:00 AM)" "$T/stdout" && grep -q "fakeauth (not signed in)" "$T/stdout" \
+   && grep -Eq "fakelimit \(limit until (Dec 3rd, 2026 9:00 AM|2026-12-03 09:00)\)" "$T/stdout" && grep -q "fakeauth (not signed in)" "$T/stdout" \
    && grep -q "fakenomodel (needs a model id)" "$T/stdout" && grep -q "fakeslow (no answer in" "$T/stdout" \
    && ! grep -q '[|]' "$T/stdout" && ! grep -q "fakeabsent" "$T/stdout"; then
   ok "lineup: one line per tier, not-usable reasons, at most 8 lines"; else bad "lineup"; fi
@@ -160,6 +161,33 @@ printf '{"kind":"lane","lane":"sonnet","task":"T9"}\n{"kind":"check","status":"p
 MMO_LOG="$L" roster probe --out "$R" --lanes fakeok -t 5
 [ "$(field fakeok m1 pass)" = "4/5" ] && [ "$(field subagent sonnet pass)" = "" ] && ok "pass rate from 5 checked tasks, none from 1" || bad "pass rate"
 grep -q '"task"' "$L" && [ "$(grep -c . "$L")" -eq 12 ] && ok "probes do not write into MMO_LOG" || bad "probes do not write into MMO_LOG"
+
+# claude-agent runs logged via mmo-score log-agent contribute to subagent pass rates
+L_AGENT="$T/agent.jsonl"; : > "$L_AGENT"
+for i in 1 2 3 4 5; do
+  printf '{"kind":"run","provider":"claude-agent","model":"opus","status":"ok","task":"A%s"}\n' "$i" >> "$L_AGENT"
+  st=pass; [ $i -eq 5 ] && st=fail
+  printf '{"kind":"check","status":"%s","task":"A%s"}\n' "$st" "$i" >> "$L_AGENT"
+done
+MMO_LOG="$L_AGENT" roster probe --out "$R" --lanes fakeok -t 5
+[ "$(field subagent opus pass)" = "4/5" ] && ok "claude-agent log runs count toward subagent pass rate" || bad "claude-agent log pass rate"
+
+# --host-family openai makes lineup pick a non-openai lane (e.g. Claude opus) for second opinion
+python - "$T/host.json" <<'PY'
+import json, sys, time
+now = time.time()
+roster = {"version": 1, "lanes": [
+    {"lane": "codex", "model": "gpt-6-astra", "family": "openai", "ro": "sandbox", "kind": "external",
+     "tier": "strong", "status": "ok", "ready": True, "checked": now, "seconds": 1, "error": ""},
+    {"lane": "subagent", "model": "opus", "family": "anthropic", "ro": "sandbox", "kind": "subagent",
+     "tier": "strong", "status": "ok", "ready": True, "checked": now, "seconds": 0, "error": ""},
+]}
+json.dump(roster, open(sys.argv[1], "w"))
+PY
+roster lineup --file "$T/host.json" --host-family openai
+grep -q "second opinion: Claude opus (sub-agent)" "$T/stdout" && ok "--host-family openai picks non-openai second opinion" || bad "--host-family openai"
+MMO_HOST_FAMILY=openai roster lineup --file "$T/host.json"
+grep -q "second opinion: Claude opus (sub-agent)" "$T/stdout" && ok "MMO_HOST_FAMILY env picks non-openai second opinion" || bad "MMO_HOST_FAMILY env"
 
 # Age: show exits 3 on a stale or missing roster; probe --max-age reuses a fresh one.
 python - "$R" <<'PY'

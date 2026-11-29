@@ -110,6 +110,27 @@ hasnt "reports: short lane not listed" "codex" "$out"
 hasnt "reports: non-header file ignored" "notes.md" "$out"
 has "reports: --lines raises the bar" "no lane output longer than 80 lines" "$(S --reports "$D" --lines 80)"
 
+# otomode kind=lane events appear in default table, --share, --task, and --routes
+L="$T/lane.jsonl"
+{ for i in 1 2 3 4 5; do
+    printf '{"ts":"t","kind":"lane","task":"l%s","lane":"sonnet"}\n' "$i"
+    st=pass; [ $i -eq 5 ] && st=fail
+    chk "$st" "l$i"
+  done
+  run codex gpt-6.1-sol ok 10 c1; chk pass c1; } > "$L"
+out="$(S "$L")"
+has "lane events in default table" "claude-agent/sonnet" "$out"
+has "lane events first-pass in table" "4/5" "$out"
+out="$(S "$L" --share)"
+has "lane events in share" "Claude" "$out"
+has "lane events share count is 5" "    5 " "$out"
+out="$(S "$L" --task l5)"
+has "lane events in task report" "claude-agent/sonnet" "$out"
+has "lane events task advice" "retry on the same tier" "$out"
+out="$(S "$L" --routes)"
+has "lane events in routes" "1. claude-agent/sonnet" "$out"
+has "lane events routes rate" "4/5 first-try (80%)" "$out"
+
 # bad input
 S "$T/missing.jsonl" >/dev/null 2>&1; eq "missing log exits 2" "2" "$?"
 
