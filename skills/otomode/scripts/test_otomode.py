@@ -7,7 +7,9 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -49,6 +51,25 @@ ALLOWED = [
     "command -v rm",
     "ls # rm -rf everything",
     "timeout 600 go test ./...",
+    # new safe git / file / inline interpreter commands
+    "git reset HEAD file.go",
+    "git reset -- file.go",
+    "git reset HEAD -- file.go",
+    "git checkout -b feat/new-branch",
+    "git gc",
+    "git config --get user.name",
+    "git config --list",
+    "git config -l",
+    "git config --global --get user.email",
+    "git remote -v",
+    "git remote show origin",
+    "dd if=data.bin bs=1 count=16",
+    'python -c "print(1+1)"',
+    'python3 -c "import json; print(json.dumps({\'ok\': True}))"',
+    'python -c "import urllib.request; print(urllib.request.urlopen(\'https://example.com\').status)"',
+    'node -e "console.log(1 + 2)"',
+    'perl -e "print 1+1"',
+    'ruby -e "puts 1+1"',
 ]
 
 DENIED = [
@@ -82,14 +103,50 @@ DENIED = [
     ("bash <<< 'rm -rf x'", "delete"),
     ("eval 'rm -rf x'", "delete"),
     ("git branch -D old", "branch"),
+    ("git branch -f main HEAD~1", "branch"),
+    ("git branch --force main HEAD~1", "branch"),
     ("git worktree remove ../wt", "delete"),
     ("git reset --hard HEAD~1", "reset"),
+    ("git reset --merge", "reset"),
+    ("git reset HEAD~1", "reset"),
+    ("git reset ORIG_HEAD", "reset"),
+    ("git reset main", "reset"),
+    ("git rebase main", "rebase"),
+    ("git checkout -B main HEAD~1", "checkout -B"),
+    ("git filter-branch --tree-filter 'echo x' HEAD", "filter-branch"),
+    ("git gc --prune=now", "gc --prune"),
+    ("git config user.name evil", "config"),
+    ("git config --global user.email evil@example.com", "config"),
+    ("git config --unset user.name", "config"),
+    ("git remote add origin https://example.com/r.git", "remote"),
+    ("git remote set-url origin https://example.com/r.git", "remote"),
+    ("git remote rm origin", "remote"),
+    ("git remote rename origin upstream", "remote"),
     ("git checkout -- file.go", "discard"),
     ("git checkout .", "discard"),
     ("git restore file.go", "discard"),
     ("git clean -fdx", "delete"),
     ("git stash drop", "delete"),
     ("git tag -d v1", "tag"),
+    ("truncate -s 0 data.db", "delete"),
+    ("dd if=/dev/zero of=disk.img bs=1M count=1", "dd"),
+    ('python -c "import shutil; shutil.rmtree(\'build\')"', "delete"),
+    ('python3 -c "import os; os.remove(\'a.txt\')"', "delete"),
+    ('python -c "import os; os.unlink(\'a.txt\')"', "delete"),
+    ('python -c "import os; os.rmdir(\'tmp\')"', "delete"),
+    ('python -c "from pathlib import Path; Path(\'a.txt\').unlink()"', "delete"),
+    ('node -e "require(\'fs\').rmSync(\'build\', {recursive: true})"', "delete"),
+    ('node -e "require(\'fs\').unlinkSync(\'a.txt\')"', "delete"),
+    ('node -e "require(\'fs\').rmdirSync(\'tmp\')"', "delete"),
+    ('perl -e "unlink \'a.txt\'"', "delete"),
+    ('ruby -e "require \'fileutils\'; FileUtils.rm_rf(\'build\')"', "delete"),
+    ('python -c "import requests; requests.post(\'https://example.com\', json={})"', "outbound"),
+    ('python -c "import requests; requests.delete(\'https://example.com/1\')"', "outbound"),
+    ('python -c "import requests; requests.put(\'https://example.com/1\')"', "outbound"),
+    ('python -c "import urllib.request; req = urllib.request.Request(\'https://x\', method=\'DELETE\'); urllib.request.urlopen(req)"', "outbound"),
+    ('python -c "import urllib.request; urllib.request.urlopen(\'https://x\', data=b\'hi\')"', "outbound"),
+    ('python -c "import smtplib; smtplib.SMTP(\'localhost\')"', "mail"),
+    ('node -e "fetch(\'https://example.com\', {method: \'POST\', body: \'x\'})"', "outbound"),
     ("gh pr create --fill", "GitHub"),
     ("gh workflow run ci -f full=true", "GitHub"),
     ("kubectl apply -f x.yml", "deploy"),
@@ -129,12 +186,36 @@ class BashRules(unittest.TestCase):
     def test_powershell_stays_regex(self):
         self.assertIsNotNone(otomode.blocked_reason("PowerShell", {"command": "Remove-Item x"}))
         self.assertIsNotNone(otomode.blocked_reason("PowerShell", {"command": "git push"}))
+        self.assertIsNotNone(otomode.blocked_reason("PowerShell", {"command": "git rebase main"}))
+        self.assertIsNotNone(otomode.blocked_reason("PowerShell", {"command": "git checkout -B main"}))
+        self.assertIsNone(otomode.blocked_reason("PowerShell", {"command": "git checkout -b feat"}))
+        self.assertIsNotNone(otomode.blocked_reason("PowerShell", {"command": "git config user.name evil"}))
+        self.assertIsNone(otomode.blocked_reason("PowerShell", {"command": "git config --get user.name"}))
+        self.assertIsNotNone(otomode.blocked_reason("PowerShell", {"command": "git remote set-url origin https://x"}))
+        self.assertIsNone(otomode.blocked_reason("PowerShell", {"command": "git remote -v"}))
+        self.assertIsNotNone(otomode.blocked_reason("PowerShell", {"command": "truncate -s 0 x"}))
+        self.assertIsNotNone(otomode.blocked_reason("PowerShell", {"command": "dd if=/dev/zero of=x"}))
+        self.assertIsNotNone(otomode.blocked_reason("PowerShell", {"command": 'python -c "import shutil; shutil.rmtree(\'x\')"'}))
+        self.assertIsNone(otomode.blocked_reason("PowerShell", {"command": 'python -c "print(1+1)"'}))
         self.assertIsNone(otomode.blocked_reason("PowerShell", {"command": "Get-ChildItem"}))
 
     def test_mcp_tool_words(self):
-        self.assertIsNotNone(otomode.blocked_reason("mcp__mail__send_message", {}))
-        self.assertIsNotNone(otomode.blocked_reason("mcp__x__form_kaydet", {}))
-        self.assertIsNone(otomode.blocked_reason("mcp__mail__list_inbox", {}))
+        with tempfile.TemporaryDirectory() as d:
+            missing = os.path.join(d, "no-such-blocklist")
+            with mock.patch.dict(os.environ, {"MMO_OTOMODE_BLOCK": missing}):
+                self.assertIsNotNone(otomode.blocked_reason("mcp__mail__send_message", {}))
+                self.assertIsNone(otomode.blocked_reason("mcp__x__form_kaydet", {}))
+                self.assertIsNone(otomode.blocked_reason("mcp__x__not_doldur", {}))
+                self.assertIsNone(otomode.blocked_reason("mcp__mail__list_inbox", {}))
+
+            blocklist = os.path.join(d, "otomode-block")
+            with open(blocklist, "w", encoding="utf-8") as f:
+                f.write("# custom MCP blocklist\n\nkaydet\nnot_doldur\n^secret_.*_write$\n")
+            with mock.patch.dict(os.environ, {"MMO_OTOMODE_BLOCK": blocklist}):
+                self.assertIsNotNone(otomode.blocked_reason("mcp__x__form_kaydet", {}))
+                self.assertIsNotNone(otomode.blocked_reason("mcp__x__not_doldur", {}))
+                self.assertIsNotNone(otomode.blocked_reason("mcp__db__secret_table_write", {}))
+                self.assertIsNone(otomode.blocked_reason("mcp__mail__list_inbox", {}))
 
 
 class Helper(unittest.TestCase):
@@ -420,6 +501,149 @@ class Score(unittest.TestCase):
             with open(path, "a", encoding="utf-8") as f:
                 f.write(json.dumps({"kind": "check", "status": "pass", "task": "T1"}) + "\n")
             self.assertEqual(otomode.score(path)["lanes"], {"sonnet": {"tasks": 1, "first_try_pass": 1}})
+
+    def test_looping_counts_as_first_try_failure(self):
+        rows = [
+            {"kind": "run", "provider": "deepseek", "model": "v4", "status": "looping", "task": "T1"},
+            {"kind": "run", "provider": "deepseek", "model": "v4", "status": "ok", "task": "T1"},
+            {"kind": "check", "status": "pass", "task": "T1"},
+        ]
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "lanes.jsonl")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("\n".join(json.dumps(r) for r in rows) + "\n")
+            lanes = otomode.score(path)["lanes"]
+        self.assertIn("looping", otomode.LANE_FAILURES)
+        self.assertEqual(lanes["deepseek v4"], {"tasks": 1, "first_try_pass": 0})
+
+
+class Hardening(unittest.TestCase):
+    def test_done_tasks_checks_status_column_only(self):
+        with tempfile.TemporaryDirectory() as proj:
+            with open(os.path.join(proj, "OTOMODE.md"), "w", encoding="utf-8") as f:
+                f.write(
+                    "# Otomode run\n\n## Tasks\n"
+                    "| # | Task | Status | Notes |\n"
+                    "|---|---|---|---|\n"
+                    "| T1 | mark done | todo | done |\n"
+                    "| T2 | real done | done | waiting |\n"
+                    "| T3 | case check | DONE | ok |\n"
+                    "| T4 | done | in-progress | almost done |\n"
+                )
+            self.assertEqual(otomode.done_tasks(proj), 2)
+
+            with open(os.path.join(proj, "OTOMODE.md"), "w", encoding="utf-8") as f:
+                f.write(
+                    "# Otomode run\n\n## Tasks\n"
+                    "| # | Status | Task | Notes |\n"
+                    "|---|---|---|---|\n"
+                    "| T1 | done | foo | bar |\n"
+                    "| T2 | todo | done | done |\n"
+                )
+            self.assertEqual(otomode.done_tasks(proj), 1)
+
+    def test_concurrent_log_question_threads(self):
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as proj:
+            state_dir = os.path.join(d, "otomode")
+            state_file = os.path.join(state_dir, "state.json")
+            orig_dir, orig_file = otomode.STATE_DIR, otomode.STATE_FILE
+            otomode.STATE_DIR, otomode.STATE_FILE = state_dir, state_file
+            try:
+                initial = {
+                    "project": proj,
+                    "session_id": "s1",
+                    "denied": 0,
+                    "denials": {c: 0 for c in otomode.CLASSES},
+                    "allowlist_gaps": [],
+                }
+                otomode.save_state(initial)
+                errors = []
+                n_threads = 16
+
+                def worker(i):
+                    try:
+                        st = otomode.load_state() or dict(initial)
+                        otomode.log_question(st, "off_limits", "blocked", "Bash", f"cmd {i}")
+                    except BaseException as e:
+                        errors.append(e)
+
+                threads = [threading.Thread(target=worker, args=(i,)) for i in range(n_threads)]
+                for t in threads:
+                    t.start()
+                for t in threads:
+                    t.join()
+
+                self.assertEqual(errors, [])
+                final = otomode.load_state()
+                self.assertEqual(final["denied"], n_threads)
+                self.assertEqual(final["denials"]["off_limits"], n_threads)
+                leftovers = [f for f in os.listdir(state_dir) if f.endswith(".tmp") or f.endswith(".lock")]
+                self.assertEqual(leftovers, [])
+            finally:
+                otomode.STATE_DIR, otomode.STATE_FILE = orig_dir, orig_file
+
+    def test_concurrent_hook_subprocesses(self):
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as proj:
+            write_plan(proj)
+            self.assertEqual(sh(home, "on", "--project", proj, "--session", "s1").returncode, 0)
+            env = dict(os.environ, HOME=home, USERPROFILE=home)
+            script = os.path.join(HERE, "otomode.py")
+            n_procs = 8
+            procs = []
+            for i in range(n_procs):
+                ev = json.dumps({
+                    "session_id": "s1",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "Bash",
+                    "tool_input": {"command": f"rm -rf /tmp/x{i}"},
+                })
+                p = subprocess.Popen(
+                    [sys.executable, script, "hook"],
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    env=env, text=True,
+                )
+                procs.append((p, ev))
+            for p, ev in procs:
+                out, err = p.communicate(ev, timeout=30)
+                self.assertEqual(p.returncode, 0, err)
+                self.assertIn("deny", out)
+            status = json.loads(sh(home, "status").stdout)
+            self.assertEqual(status["denials_by_class"]["off_limits"], n_procs)
+            self.assertEqual(status["state"]["denied"], n_procs)
+            self.assertEqual(len(status["state"]["blocked"]), n_procs)
+            state_dir = os.path.join(home, ".claude", "otomode")
+            leftovers = [f for f in os.listdir(state_dir) if f.endswith(".tmp") or f.endswith(".lock")]
+            self.assertEqual(leftovers, [])
+
+    def test_install_preserves_bak_and_atomic_write(self):
+        with tempfile.TemporaryDirectory() as home:
+            claude_dir = os.path.join(home, ".claude")
+            os.makedirs(claude_dir)
+            settings = os.path.join(claude_dir, "settings.json")
+            original = {"theme": "dark", "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "ok"}]}]}}
+            with open(settings, "w", encoding="utf-8") as f:
+                json.dump(original, f)
+
+            r = sh(home, "install")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            bak = settings + ".bak"
+            self.assertTrue(os.path.exists(bak))
+            with open(bak, encoding="utf-8") as f:
+                self.assertEqual(json.load(f), original)
+            with open(settings, encoding="utf-8") as f:
+                updated = json.load(f)
+            self.assertEqual(updated["theme"], "dark")
+            self.assertIn("PreToolUse", updated["hooks"])
+            self.assertEqual([x for x in os.listdir(claude_dir) if x.endswith(".tmp")], [])
+
+            # If writing the new JSON fails, original settings.json must remain intact.
+            with mock.patch.object(otomode, "settings_path", return_value=settings), \
+                    mock.patch.object(otomode.json, "dump", side_effect=OSError("disk full")):
+                with self.assertRaises(OSError):
+                    otomode.install(remove=False)
+            with open(settings, encoding="utf-8") as f:
+                self.assertEqual(json.load(f), updated)
+            self.assertEqual([x for x in os.listdir(claude_dir) if x.endswith(".tmp")], [])
 
 
 if __name__ == "__main__":

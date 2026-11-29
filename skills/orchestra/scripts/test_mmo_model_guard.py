@@ -8,9 +8,12 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.join(HERE, "mmo_model_guard.py")
+sys.path.insert(0, HERE)
+import mmo_model_guard  # noqa: E402
 
 
 def run_hook(event, mode=None):
@@ -112,6 +115,27 @@ class InstallTests(unittest.TestCase):
     def test_uninstall_without_file_creates_nothing(self):
         self.cli("uninstall")
         self.assertFalse(os.path.exists(self.path))
+
+    def test_install_preserves_bak_and_atomic_write(self):
+        original = {"model": "sonnet", "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "ok"}]}]}}
+        with open(self.path, "w", encoding="utf-8") as f:
+            json.dump(original, f)
+        self.cli("install")
+        bak = self.path + ".bak"
+        self.assertTrue(os.path.exists(bak))
+        with open(bak, encoding="utf-8") as f:
+            self.assertEqual(json.load(f), original)
+        updated = self.load()
+        self.assertEqual(updated["model"], "sonnet")
+        self.assertEqual(len(updated["hooks"]["PreToolUse"]), 1)
+        self.assertEqual([x for x in os.listdir(self.dir.name) if x.endswith(".tmp")], [])
+
+        # If writing fails, the existing settings.json must remain intact and no .tmp left behind.
+        with mock.patch.object(mmo_model_guard.json, "dump", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                mmo_model_guard.install(self.path, remove=False)
+        self.assertEqual(self.load(), updated)
+        self.assertEqual([x for x in os.listdir(self.dir.name) if x.endswith(".tmp")], [])
 
 
 if __name__ == "__main__":

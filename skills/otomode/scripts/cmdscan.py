@@ -29,7 +29,7 @@ ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?\+?=")
 REDIR = re.compile(r"\d*(<<<|<<-|<<|<>|<&|>&|>>|>\||&>>|&>|<|>)")
 DYN = "\x00"  # stands for an expansion whose value is unknown
 
-DELETE = {"rm", "rmdir", "del", "erase", "shred", "unlink", "rd"}
+DELETE = {"rm", "rmdir", "del", "erase", "shred", "unlink", "rd", "truncate"}
 DEPLOY = {"kubectl", "helm", "terraform", "ansible-playbook", "pulumi", "vercel",
           "netlify", "flyctl", "fly", "az", "aws", "gcloud"}
 REMOTE = {"scp", "rsync", "ssh", "sftp"}
@@ -391,6 +391,8 @@ def check_argv(argv, depth=0):
     # the commands themselves
     if name in DELETE:
         return "delete" if args else None
+    if name == "dd" and any(a.lower().startswith("of=") for a in args):
+        return "overwrite file (dd)"
     if name in DEPLOY:
         return "deploy" if args else None
     if name in REMOTE:
@@ -420,6 +422,9 @@ def check_argv(argv, depth=0):
             if m and m.upper() not in ("GET", "HEAD", "OPTIONS"):
                 return "outbound write request"
         return None
+    inline = _inline_interpreter(name, args)
+    if inline:
+        return inline
     return None
 
 
@@ -433,24 +438,213 @@ def _git(args):
         return "git push"
     if sub == "rm":
         return "delete (git rm)"
-    if sub == "branch" and (flags & {"-d", "-D", "--delete"} or any(re.match(r"^-[a-zA-Z]*[dD]", x) for x in a)):
-        return "delete branch"
+    if sub == "branch":
+        if flags & {"-d", "-D", "--delete"} or any(re.match(r"^-[a-zA-Z]*[dD]", x) for x in a):
+            return "delete branch"
+        if flags & {"-f", "--force", "-M"} or any(re.match(r"^-[a-zA-Z]*[fM]", x) for x in a):
+            return "force-move branch"
     if sub == "clean":
         return "delete (git)"
     if sub == "worktree" and a and a[0] in ("remove", "prune"):
         return "delete (git)"
     if sub == "stash" and a and a[0] in ("drop", "clear"):
         return "delete (git)"
-    if sub == "reset" and "--hard" in flags:
-        return "git reset --hard"
-    if sub == "checkout" and flags & {"--", ".", "-f", "--force"}:
-        return "discard changes"
+    if sub == "reset":
+        if "--hard" in flags:
+            return "git reset --hard"
+        if "--merge" in flags:
+            return "git reset --merge"
+        if "--" in a:
+            before_dd = a[:a.index("--")]
+            after_dd = a[a.index("--") + 1:]
+            ref_pos = [x for x in before_dd if not x.startswith("-")]
+            if not after_dd and any(x != "HEAD" for x in ref_pos):
+                return "git reset (history rewrite)"
+        else:
+            pos = [x for x in a if not x.startswith("-")]
+            if pos and any(re.match(r"^(HEAD[~^]|ORIG_HEAD$|FETCH_HEAD$|MERGE_HEAD$|@\{)", x) for x in pos):
+                return "git reset (history rewrite)"
+            if len(pos) == 1 and pos[0] != "HEAD":
+                return "git reset (history rewrite)"
+    if sub == "rebase":
+        return "git rebase (history rewrite)"
+    if sub == "filter-branch":
+        return "git filter-branch (history rewrite)"
+    if sub == "gc" and any(x == "--prune" or x.startswith("--prune=") for x in a):
+        return "delete (git gc --prune)"
+    if sub == "checkout":
+        if flags & {"--", ".", "-f", "--force"}:
+            return "discard changes"
+        if "-B" in flags or any(re.match(r"^-[a-zA-Z]*B", x) for x in a):
+            return "force-reset branch (git checkout -B)"
     if sub == "restore" and (not flags & {"--staged", "-S"} or flags & {"--worktree", "-W"}):
         return "discard changes"
     if sub == "tag" and flags & {"-d", "--delete"}:
         return "delete tag"
     if sub == "update-ref" and "-d" in flags:
         return "delete (git)"
+    if sub == "config":
+        write_flags = {"--add", "--replace-all", "--unset", "--unset-all", "--rename-section", "--remove-section",
+                       "-e", "--edit"}
+        read_flags = {"--get", "--get-all", "--get-regexp", "--get-urlmatch", "--get-color", "--get-colorbool",
+                      "--list", "-l", "-h", "--help"}
+        if flags & write_flags:
+            return "modify git config"
+        if flags & read_flags:
+            return None
+        pos, i = [], 0
+        while i < len(a):
+            x = a[i]
+            if x == "--":
+                pos.extend(a[i + 1:])
+                break
+            if x in ("-f", "--file", "--blob", "--type", "--default"):
+                i += 2
+                continue
+            if x.startswith("-"):
+                i += 1
+                continue
+            pos.append(x)
+            i += 1
+        if len(pos) >= 2:
+            return "modify git config"
+    if sub == "remote":
+        rargs = _skip_opts(a)
+        if rargs and rargs[0].lower() in ("add", "remove", "rm", "set-url", "rename", "set-head", "set-branches", "prune"):
+            return "modify git remote"
+    return None
+
+
+def _inline_interpreter(name, args):
+    """Block obvious destructive/network-write inline one-liners in python/node/perl/ruby."""
+    if name in ("python", "python3", "py") or re.match(r"^python3\.\d+$", name):
+        lang = "python"
+    elif name in ("node", "nodejs"):
+        lang = "node"
+    elif name == "perl":
+        lang = "perl"
+    elif name == "ruby":
+        lang = "ruby"
+    else:
+        return None
+
+    codes, k = [], 0
+    while k < len(args):
+        a = args[k]
+        if a == "--":
+            break
+        if lang == "python":
+            if a == "-m":
+                break
+            if a in ("-W", "-X", "--check-hash-based-pycs"):
+                k += 2
+                continue
+            if a == "-c":
+                if k + 1 < len(args):
+                    codes.append(args[k + 1])
+                break
+            if a.startswith("-c") and len(a) > 2:
+                codes.append(a[2:])
+                break
+            if a.startswith("-") and len(a) > 1:
+                k += 1
+                continue
+            break
+        if lang == "node":
+            if a in ("-e", "--eval", "-p", "--print"):
+                if k + 1 < len(args):
+                    codes.append(args[k + 1])
+                k += 2
+                continue
+            if a.startswith(("--eval=", "--print=")):
+                codes.append(a.split("=", 1)[1])
+                k += 1
+                continue
+            if a in ("-r", "--require", "--import", "-C", "--conditions", "--loader", "--env-file"):
+                k += 2
+                continue
+            if a.startswith("-") and len(a) > 1:
+                k += 1
+                continue
+            break
+        if lang == "perl":
+            if a in ("-e", "-E") or re.match(r"^-[a-zA-Z]*[eE]$", a):
+                if k + 1 < len(args):
+                    codes.append(args[k + 1])
+                k += 2
+                continue
+            if a.startswith(("-e", "-E")) and len(a) > 2:
+                codes.append(a[2:])
+                k += 1
+                continue
+            if a in ("-I", "-M", "-m", "-x"):
+                k += 2
+                continue
+            if a.startswith("-") and len(a) > 1:
+                k += 1
+                continue
+            break
+        if lang == "ruby":
+            if a == "-e" or re.match(r"^-[a-zA-Z]*e$", a):
+                if k + 1 < len(args):
+                    codes.append(args[k + 1])
+                k += 2
+                continue
+            if a.startswith("-e") and len(a) > 2:
+                codes.append(a[2:])
+                k += 1
+                continue
+            if a in ("-I", "-r", "-C", "-E", "-K", "-F"):
+                k += 2
+                continue
+            if a.startswith("-") and len(a) > 1:
+                k += 1
+                continue
+            break
+
+    if not codes:
+        return None
+    snippet = "\n".join(codes)
+    return _check_inline_snippet(lang, snippet)
+
+
+_INLINE_DELETE = {
+    "python": re.compile(
+        r"\bshutil\.rmtree\b|\bos\.(?:remove|unlink|rmdir|removedirs)\b|\.(?:unlink|rmdir)\s*\(|\brmtree\s*\("
+    ),
+    "node": re.compile(
+        r"\bfs\.(?:promises\.)?(?:rm|rmSync|unlink|unlinkSync|rmdir|rmdirSync|truncate|truncateSync)\b"
+        r"|\b(?:rmSync|unlinkSync|rmdirSync)\s*\("
+    ),
+    "perl": re.compile(r"\b(?:unlink|rmdir|rmtree|remove_tree)\b"),
+    "ruby": re.compile(
+        r"\bFileUtils\.(?:rm|rm_r|rm_rf|remove_dir|remove_entry|rmtree)\b"
+        r"|\bFile\.(?:delete|unlink|truncate)\b|\bDir\.(?:delete|unlink|rmdir)\b"
+    ),
+}
+_INLINE_NET_WRITE = re.compile(
+    r"\b(?:requests|httpx|axios)\.(?:post|put|delete|patch)\b"
+    r"|\b(?:fetch|https?\.request)\s*\(.*?\bmethod\s*:\s*['\"](?:POST|PUT|DELETE|PATCH)['\"]"
+    r"|\bNet::HTTP::(?:Post|Put|Delete|Patch)\b",
+    re.I | re.S,
+)
+_INLINE_URLLIB = re.compile(r"\burllib\.request\.(?:urlopen|Request)\b")
+_INLINE_URLLIB_WRITE = re.compile(
+    r"\bdata\s*=|\bmethod\s*=\s*['\"](?:POST|PUT|DELETE|PATCH)['\"]",
+    re.I,
+)
+_INLINE_MAIL = re.compile(r"\b(?:smtplib|Net::SMTP)\b")
+
+
+def _check_inline_snippet(lang, snippet):
+    if _INLINE_DELETE[lang].search(snippet):
+        return "delete (inline script)"
+    if _INLINE_MAIL.search(snippet):
+        return "send mail (inline script)"
+    if _INLINE_NET_WRITE.search(snippet):
+        return "outbound write request (inline script)"
+    if lang == "python" and _INLINE_URLLIB.search(snippet) and _INLINE_URLLIB_WRITE.search(snippet):
+        return "outbound write request (inline script)"
     return None
 
 
@@ -511,15 +705,24 @@ C = r"(^|[;&|(]\s*|\bsudo\s+|\bxargs\s+)"
 REGEX_RULES = [
     (C + r"rm\s", "delete (rm)"),
     (r"\bgit\s+rm\s", "delete (git rm)"),
-    (C + r"(rmdir|del|erase|shred|unlink|rd)\s", "delete"),
+    (C + r"(rmdir|del|erase|shred|unlink|rd|truncate)\s", "delete"),
+    (C + r"dd\s+.*\bof=", "overwrite file (dd)"),
     (r"\b(Remove-Item|Clear-Content)\b", "delete (Remove-Item)"),
     (r"git\s+(push|send-email)\b", "git push"),
     (r"git\s+branch\s+.*-[dD]\b", "delete branch"),
+    (r"git\s+branch\s+.*(?:--force\b|(?-i:-[a-zA-Z]*[fM]\b))", "force-move branch"),
     (r"git\s+(clean|worktree\s+remove|worktree\s+prune|stash\s+(drop|clear))\b", "delete (git)"),
-    (r"git\s+reset\s+--hard", "git reset --hard"),
+    (r"git\s+reset\s+.*--(hard|merge)\b", "git reset"),
+    (r"git\s+reset\b.*\b(HEAD[~^]|ORIG_HEAD|FETCH_HEAD|MERGE_HEAD)\b", "git reset (history rewrite)"),
+    (r"\bgit\s+rebase\b", "git rebase (history rewrite)"),
+    (r"\bgit\s+filter-branch\b", "git filter-branch (history rewrite)"),
+    (r"\bgit\s+gc\s+.*--prune\b", "delete (git gc --prune)"),
     (r"git\s+checkout\s+--\s", "discard changes"),
+    (r"git\s+checkout\s+(?-i:.*-[a-zA-Z]*B\b)", "force-reset branch (git checkout -B)"),
     (r"git\s+restore\b(?!.*--staged)", "discard changes"),
     (r"git\s+tag\s+.*-d\b", "delete tag"),
+    (r"\bgit\s+config\b(?!.*(?:--get|--list|\s-l\b))\s+(?:--(?:global|local|system|worktree)\s+)*(?:(?:--add|--unset\S*|--replace-all|--remove-section|--rename-section|--edit|-e)\b|[^\s-]\S*\s+\S+)", "modify git config"),
+    (r"\bgit\s+remote\s+(?:add|remove|rm|set-url|rename|set-head|set-branches|prune)\b", "modify git remote"),
     (r"\bgh\s+(pr\s+(create|merge|comment|close|review)|issue\s+(create|comment|close)|release|repo\s+delete|api\b)", "GitHub write"),
     (C + r"(kubectl|helm|terraform|ansible-playbook|pulumi|vercel|netlify|flyctl|fly|az|aws|gcloud)\s", "deploy"),
     (r"docker\s+(push|compose\s+up|run|rm|rmi|system\s+prune|volume\s+rm)", "docker deploy/delete"),
@@ -528,6 +731,7 @@ REGEX_RULES = [
     (r"\b(curl|wget|Invoke-WebRequest|Invoke-RestMethod|iwr|irm)\b.*(-X\s*(POST|PUT|DELETE|PATCH)|--data|-d\s|-F\s|-Method\s+(Post|Put|Delete|Patch))", "outbound write request"),
     (C + r"(sendmail|mail|mutt)\s|\bSend-MailMessage\b", "send mail"),
     (C + r"shutdown\s|\b(Restart-Computer|Stop-Computer)\b", "machine control"),
+    (r"\b(python3?(?:\.\d+)?|py|node|nodejs|perl|ruby)\b.*?\s-(?:c|e|E|-eval|-print)\b.*(?:shutil\.rmtree|os\.(?:remove|unlink|rmdir|removedirs)|\.(?:unlink|rmdir)\s*\(|fs\.(?:promises\.)?(?:rm|rmSync|unlink|unlinkSync|rmdir|rmdirSync|truncate|truncateSync)|FileUtils\.rm|requests\.(?:post|put|delete|patch)|httpx\.(?:post|put|delete|patch)|axios\.(?:post|put|delete|patch)|smtplib|urllib\.request\.(?:urlopen|Request).*(?:POST|PUT|DELETE|PATCH|data\s*=))", "destructive inline script"),
 ]
 
 

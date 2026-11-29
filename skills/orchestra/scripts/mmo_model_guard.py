@@ -13,7 +13,9 @@ A fork (tool_input.subagent_type == "fork") inherits the parent by design and is
 """
 import json
 import os
+import shutil
 import sys
+import time
 
 AGENT_TOOLS = ("Agent", "Task")   # "Task" in older Claude Code versions
 MATCHER = "Agent|Task"
@@ -102,12 +104,20 @@ def install(path, remove=False):
         hooks.pop("PreToolUse", None)
     if not hooks:
         data.pop("hooks", None)
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     if os.path.exists(path):
-        os.replace(path, path + ".bak")
-    else:
-        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2, ensure_ascii=False)
+        shutil.copy2(path, path + ".bak")
+    tmp = f"{path}.{os.getpid()}.{time.time_ns()}.tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
     print(("removed from " if remove else "installed in ") + path)
 
 

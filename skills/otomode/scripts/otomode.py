@@ -33,7 +33,9 @@ _fast_exit_if_off()
 
 import json  # noqa: E402
 import re  # noqa: E402
+import shutil  # noqa: E402
 import subprocess  # noqa: E402
+import threading  # noqa: E402
 import time  # noqa: E402
 from datetime import datetime  # noqa: E402
 
@@ -46,27 +48,138 @@ from datetime import datetime  # noqa: E402
 BLOCKED_TOOL_WORDS = re.compile(
     r"(^|_|-)(send|post|reply|publish|delete|remove|trash|deploy|create_event|update_event|"
     r"respond_to_event|submit|merge|set_auto_merge|move_to_cloud|stop_session|renew|reserve|"
-    r"save_registration|kaydet|not_doldur|push|upload|file_upload|form_input)(_|-|$)",
+    r"save_registration|push|upload|file_upload|form_input)(_|-|$)",
     re.I,
 )
 # Tools that only ask the user something.
 ASK_TOOLS = {"AskUserQuestion", "ExitPlanMode", "EnterPlanMode"}
 
 
-def load_state():
+def _extra_block_path():
+    return os.environ.get("MMO_OTOMODE_BLOCK") or os.path.join(
+        os.path.expanduser("~"), ".config", "mmo", "otomode-block"
+    )
+
+
+def load_extra_mcp_blocks(path=None):
+    """Load optional user-configured MCP blocklist tokens (one word or regex per line; # comments ignored)."""
+    p = path if path is not None else _extra_block_path()
     try:
-        with open(STATE_FILE, encoding="utf-8") as f:
-            return json.load(f)
-    except (OSError, ValueError):
-        return None
+        with open(p, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return []
+    patterns = []
+    for raw in lines:
+        tok = raw.strip()
+        if not tok or tok.startswith("#"):
+            continue
+        try:
+            if re.fullmatch(r"[A-Za-z0-9_-]+", tok):
+                patterns.append(re.compile(r"(^|_|-)" + re.escape(tok) + r"(_|-|$)", re.I))
+            else:
+                patterns.append(re.compile(tok, re.I))
+        except re.error:
+            continue
+    return patterns
+
+
+_LOCK_GUARD = threading.Lock()
+_LOCK_HELD = {}  # (lock_path, tid) -> reentrant depth
+
+
+class StateLock:
+    """Atomic mkdir lock around state.json read-modify-write operations (Windows & POSIX)."""
+
+    def __init__(self, state_path=None, wait=5.0, stale=60.0):
+        self.path = os.path.abspath(state_path or STATE_FILE) + ".lock"
+        self.wait, self.stale = wait, stale
+        self.reentrant = False
+
+    def __enter__(self):
+        key = (self.path, threading.get_ident())
+        with _LOCK_GUARD:
+            if _LOCK_HELD.get(key, 0) > 0:
+                _LOCK_HELD[key] += 1
+                self.reentrant = True
+                return self
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        end = time.monotonic() + self.wait
+        while True:
+            try:
+                os.mkdir(self.path)
+                with _LOCK_GUARD:
+                    _LOCK_HELD[key] = 1
+                self.reentrant = False
+                return self
+            except (FileExistsError, PermissionError):
+                pass
+            try:
+                age = time.time() - os.path.getmtime(self.path)
+            except OSError:
+                if time.monotonic() > end:
+                    raise TimeoutError(f"could not acquire lock {self.path} within {self.wait:.1f}s")
+                time.sleep(0.01)
+                continue
+            if age > self.stale:
+                try:
+                    os.rmdir(self.path)
+                except OSError:
+                    pass
+                continue
+            if time.monotonic() > end:
+                raise TimeoutError(f"could not acquire lock {self.path} within {self.wait:.1f}s")
+            time.sleep(0.01)
+
+    def __exit__(self, *exc):
+        key = (self.path, threading.get_ident())
+        with _LOCK_GUARD:
+            depth = _LOCK_HELD.get(key, 0)
+            if depth > 1:
+                _LOCK_HELD[key] = depth - 1
+                return False
+            _LOCK_HELD.pop(key, None)
+        try:
+            os.rmdir(self.path)
+        except OSError:
+            pass
+        return False
+
+
+def load_state():
+    for attempt in range(3):
+        try:
+            with open(STATE_FILE, encoding="utf-8") as f:
+                return json.load(f)
+        except PermissionError:
+            if attempt == 2:
+                return None
+            time.sleep(0.02 * (attempt + 1))
+        except (OSError, ValueError):
+            return None
+    return None
 
 
 def save_state(state):
     os.makedirs(STATE_DIR, exist_ok=True)
-    tmp = STATE_FILE + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(state, f, indent=2)
-    os.replace(tmp, STATE_FILE)
+    tmp = f"{STATE_FILE}.{os.getpid()}.{threading.get_ident()}.{time.time_ns()}.tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(state, f, indent=2)
+        for attempt in range(10):
+            try:
+                os.replace(tmp, STATE_FILE)
+                return
+            except PermissionError:
+                if attempt == 9:
+                    raise
+                time.sleep(0.02 * (attempt + 1))
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def now():
@@ -136,24 +249,36 @@ COMPOUND_NOTE = ("Compound command: Claude Code needs every segment allowed. Sug
                  "segment (the hook cannot tell which are already allowed, so all are listed): ")
 
 
+def _apply_question(target, cls, gaps_new):
+    target["denied"] = target.get("denied", 0) + 1
+    counts = target.setdefault("denials", {c: 0 for c in CLASSES})
+    counts[cls] = counts.get(cls, 0) + 1
+    gaps = target.setdefault("allowlist_gaps", [])
+    for g in gaps_new:
+        if g not in gaps and len(gaps) < MAX_GAPS:
+            gaps.append(g)
+
+
 def log_question(state, cls, kind, tool, detail, gap=None):
     gaps_new = [gap] if isinstance(gap, str) else list(gap or [])
     if len(gaps_new) > 1:
         detail += "\n\n" + COMPOUND_NOTE + ", ".join(f"`{g}`" for g in gaps_new)
     path = os.path.join(state["project"], "QUESTIONS.md")
-    new = not os.path.exists(path)
-    with open(path, "a", encoding="utf-8") as f:
-        if new:
-            f.write("# Otomode questions\n\nDenied while you were away. Answer these when otomode ends.\n\n")
-        f.write(f"## {now()} · {cls} · {kind} · `{tool}`\n\n{detail}\n\n")
-    state["denied"] = state.get("denied", 0) + 1
-    counts = state.setdefault("denials", {c: 0 for c in CLASSES})
-    counts[cls] = counts.get(cls, 0) + 1
-    gaps = state.setdefault("allowlist_gaps", [])
-    for g in gaps_new:
-        if g not in gaps and len(gaps) < MAX_GAPS:
-            gaps.append(g)
-    save_state(state)
+    with StateLock() as lock:
+        new = not os.path.exists(path)
+        with open(path, "a", encoding="utf-8") as f:
+            if new:
+                f.write("# Otomode questions\n\nDenied while you were away. Answer these when otomode ends.\n\n")
+            f.write(f"## {now()} · {cls} · {kind} · `{tool}`\n\n{detail}\n\n")
+        if not lock.reentrant:
+            disk = load_state()
+            if isinstance(disk, dict) and disk.get("project") == state.get("project"):
+                _apply_question(disk, cls, gaps_new)
+                state.update(disk)
+                save_state(disk)
+                return
+        _apply_question(state, cls, gaps_new)
+        save_state(state)
 
 
 def denial_report(state):
@@ -181,8 +306,13 @@ def blocked_reason(tool, tool_input):
         import cmdscan  # next to this script; only loaded while otomode is on
         cmd = str(tool_input.get("command", ""))
         return cmdscan.bash_reason(cmd) if tool == "Bash" else cmdscan.powershell_reason(cmd)
-    if tool.startswith("mcp__") and BLOCKED_TOOL_WORDS.search(tool.split("__")[-1]):
-        return "sends, deletes or deploys"
+    if tool.startswith("mcp__"):
+        short_name = tool.split("__")[-1]
+        if BLOCKED_TOOL_WORDS.search(short_name):
+            return "sends, deletes or deploys"
+        for rx in load_extra_mcp_blocks():
+            if rx.search(short_name) or rx.search(tool):
+                return "call a blocked MCP tool"
     return None
 
 
@@ -215,21 +345,28 @@ def hook():
             "Pick the safe default, work around it, or mark the task blocked and move on.")
 
     if tool in ASK_TOOLS:
-        log_question(state, "question", "question", tool, describe_ask(tool_input))
+        with StateLock():
+            cur = load_state() or state
+            log_question(cur, "question", "question", tool, describe_ask(tool_input))
         emit(name, f"Question not shown: {tool}.{tail}")
         return
     label = blocked_reason(tool, tool_input)
     if label:
-        if tool in ("Bash", "PowerShell"):  # listed as "cleanup left for you" at the end
-            state.setdefault("blocked", []).append(
-                {"time": now(), "tool": tool, "why": label, "command": short(tool_input.get("command", ""), 400)})
-            del state["blocked"][:-50]
-        log_question(state, "off_limits", f"blocked ({label})", tool, "```\n" + short(tool_input) + "\n```")
+        with StateLock():
+            cur = load_state() or state
+            if tool in ("Bash", "PowerShell"):  # listed as "cleanup left for you" at the end
+                cur.setdefault("blocked", []).append(
+                    {"time": now(), "tool": tool, "why": label, "command": short(tool_input.get("command", ""), 400)})
+                del cur["blocked"][:-50]
+            log_question(cur, "off_limits", f"blocked ({label})", tool, "```\n" + short(tool_input) + "\n```")
         emit(name, f"Blocked by otomode rule: never {label}.{tail}")
         return
     if name == "PermissionRequest":
-        log_question(state, "allowlist_gap", "permission", tool, "```\n" + short(tool_input) + "\n```",
-                     gap=gap_rules(tool, tool_input))
+        rules = gap_rules(tool, tool_input)
+        with StateLock():
+            cur = load_state() or state
+            log_question(cur, "allowlist_gap", "permission", tool, "```\n" + short(tool_input) + "\n```",
+                         gap=rules)
         emit(name, f"Permission prompt denied for {tool}.{tail}")
 
 
@@ -346,10 +483,20 @@ def install(remove=False):
             hooks.pop(event, None)
     if not hooks:
         data.pop("hooks", None)
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     if os.path.exists(path):
-        os.replace(path, path + ".bak")
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2, ensure_ascii=False)
+        shutil.copy2(path, path + ".bak")
+    tmp = f"{path}.{os.getpid()}.{time.time_ns()}.tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
     print(("removed from " if remove else "installed in ") + path + " (previous copy: settings.json.bak)")
 
 
@@ -400,7 +547,7 @@ def record_lane(task, lane, path):
 
 # mmo-run statuses that are the lane's own failure. base (stale worktree), model, limit and auth
 # are not tries: the conductor fixes the setup and starts again.
-LANE_FAILURES = ("failed", "timeout", "stalled", "empty")
+LANE_FAILURES = ("failed", "timeout", "stalled", "empty", "looping")
 
 
 def score(path):
@@ -520,7 +667,8 @@ def turn_on(args):
     state = {"project": project, "hours": hours, "started": now(),
              "ends": datetime.fromtimestamp(time.time() + hours * 3600).strftime("%Y-%m-%d %H:%M"),
              "session_id": session, "denied": 0, "denials": {c: 0 for c in CLASSES}, "allowlist_gaps": []}
-    save_state(state)
+    with StateLock():
+        save_state(state)
     return 0, {**state, "git_exclude": git_exclude(project),
                "forced_without_lanes": bool(problem),
                "reminder": "The lineup (mmo-roster lineup) must have been shown to the user in the start round."}
@@ -530,10 +678,33 @@ def done_tasks(project):
     """Number of task rows with status done in OTOMODE.md, or None when unreadable."""
     try:
         with open(os.path.join(project, "OTOMODE.md"), encoding="utf-8") as f:
-            rows = [[c.strip() for c in x.strip().strip("|").split("|")] for x in f if x.lstrip().startswith("|")]
+            lines = f.read().splitlines()
     except OSError:
         return None
-    return sum(1 for r in rows if re.match(r"^T\d+$", r[0]) and "done" in r[1:])
+    count = 0
+    status_col = None
+    for line in lines:
+        if not line.lstrip().startswith("|"):
+            status_col = None
+            continue
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if not cells:
+            continue
+        if all(re.match(r"^:?-{1,}:?$", c) for c in cells if c):
+            continue
+        if not re.match(r"^T\d+$", cells[0]):
+            idx = next((i for i, c in enumerate(cells) if c.lower() == "status"), None)
+            if idx is not None:
+                status_col = idx
+            continue
+        if status_col is not None:
+            if status_col < len(cells) and cells[status_col].lower() == "done":
+                count += 1
+        else:
+            fallback = cells[2] if len(cells) >= 3 else (cells[-1] if len(cells) > 1 else "")
+            if fallback.lower() == "done":
+                count += 1
+    return count
 
 
 def quick_summary(state):
@@ -549,28 +720,30 @@ def quick_summary(state):
 
 
 def record_merged(task, code):
-    state = load_state()
-    if not state:
-        return 2, {"error": "otomode is off: nothing recorded"}
-    state.setdefault("merged", {})[task] = code
-    save_state(state)
+    with StateLock():
+        state = load_state()
+        if not state:
+            return 2, {"error": "otomode is off: nothing recorded"}
+        state.setdefault("merged", {})[task] = code
+        save_state(state)
     line = log_line(f"{task} merged, quick check exit={code} ({'pass' if code == 0 else 'FAIL'})", state["project"])
     return 0, {"logged": line, **quick_summary(state)}
 
 
 def record_cron(opts):
-    state = load_state()
-    if not state:
-        return 2, {"error": "otomode is off: nothing recorded"}
-    crons = state.setdefault("crons", {})
-    for flag, key in (("--watchdog", "watchdog"), ("--resume", "resume")):
-        if flag in opts:
-            if opts[flag].lower() == "none":
-                crons.pop(key, None)
-            else:
-                crons[key] = opts[flag]
-    save_state(state)
-    return 0, {"crons": crons}
+    with StateLock():
+        state = load_state()
+        if not state:
+            return 2, {"error": "otomode is off: nothing recorded"}
+        crons = state.setdefault("crons", {})
+        for flag, key in (("--watchdog", "watchdog"), ("--resume", "resume")):
+            if flag in opts:
+                if opts[flag].lower() == "none":
+                    crons.pop(key, None)
+                else:
+                    crons[key] = opts[flag]
+        save_state(state)
+        return 0, {"crons": crons}
 
 
 def bound_to(state):
@@ -617,9 +790,10 @@ def main():
         print(json.dumps(out, indent=2))
         sys.exit(rc)
     elif cmd == "off":
-        state = load_state()
-        if os.path.exists(STATE_FILE):
-            os.replace(STATE_FILE, os.path.join(STATE_DIR, "last-run.json"))
+        with StateLock():
+            state = load_state()
+            if os.path.exists(STATE_FILE):
+                os.replace(STATE_FILE, os.path.join(STATE_DIR, "last-run.json"))
         cleanup = [b["command"] for b in (state or {}).get("blocked", [])]
         quick = quick_summary(state)["text"] if state else None
         print(json.dumps({"off": True, **denial_report(state), "quick_check": quick,
