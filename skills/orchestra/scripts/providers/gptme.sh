@@ -2,13 +2,14 @@
 LANE_BIN=gptme
 LANE_DEFAULT_MODEL=""      # empty: the model from gptme's config; -m takes provider/model (groq/llama-3.3-70b-versatile)
 LANE_FAMILY=any
-LANE_RO=throwaway          # -n implies --no-confirm, so every tool call is approved; no read-only flag is documented
+LANE_RO=sandbox            # -t is a tool allowlist: -t read leaves only read (plus complete), so ro cannot write
 LANE_EXTRACT=gptme         # --output-format json is one JSON object per message; the answer is the last assistant one
-LANE_VERIFIED=docs-0.37.0
+LANE_VERIFIED=2026-11-29
 LANE_NOTE="pipx install gptme; set OPENAI_API_KEY, ANTHROPIC_API_KEY or OPENROUTER_API_KEY"
 lane_cmd() {
-  # The same flags in ro and rw: -n cannot be asked to hold back, so the runner's throwaway worktree is the ro guard.
+  # -n implies --no-confirm, so rw approves every tool call; ro is held by the tool allowlist instead.
   CMD=(gptme -n --output-format json -w "$RUNDIR")
+  [ "$MODE" = rw ] || CMD+=(-t read)
   [ -n "$MODEL" ] && CMD+=(-m "$MODEL")
   CMD+=("$PROMPT")
 }

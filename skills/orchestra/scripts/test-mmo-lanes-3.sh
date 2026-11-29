@@ -110,10 +110,9 @@ chk "gptme: the prompt is an argument" 'grep -q "Say PONG" "$T/args"'
 chk "gptme: the last assistant message is the answer, not the trailing system line" 'status ok && [ "$(answer)" = GPTME-OK ]'
 lane gptme
 chk "gptme: no -m when no model given" 'lacks -m'
-FAKE_MODE=edit lane gptme; rc=$?
-chk "gptme ro: a write lands in the throwaway dir and is reported" '[ $rc -eq 0 ] && header | grep -q "ro_violation=yes" && [ ! -e "$T/work/gptme-wrote.txt" ]'
+chk "gptme ro: the -t read tool allowlist holds the run read-only" 'has -t && has read'
 rwlane gptme
-chk "gptme rw: same flags (-n already approves everything)" 'has -n && lacks -y'
+chk "gptme rw: no tool allowlist (-n already approves everything)" 'has -n && lacks -y && lacks -t'
 FAKE_MODE=model lane gptme; rc=$?
 chk "gptme: requires specifying a model is model (exit 8)" '[ $rc -eq 8 ] && status model'
 
