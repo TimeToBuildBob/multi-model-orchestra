@@ -4,38 +4,87 @@
 #
 #   mmo-check -C WORKTREE --cmd "CHECK COMMAND" [--out FILE] [--base REF] [-t SECONDS]
 #             [--allow GLOB]... [--protect GLOB]... [--red] [--tests GLOB]...
+#             [--strict-tests] [--allow-test-delete]
 #
-#   --cmd      the check; its exit code decides. It runs through bash in the worktree.
-#   --base     compare against the merge base with REF (default: the worktree's HEAD, which is
-#              right for lanes that do not commit).
-#   --allow    files the lane may touch (repeatable). Anything else it touched is reported.
-#   --protect  files the lane must not touch at all (repeatable), e.g. "tests/*" when the
-#              tests are the spec. A touched protected file fails the check.
-#   --red      red before green: also run the check on the base code plus only the new or
-#              changed test files. It must FAIL there. A check that passes without the change
-#              proves nothing about the change. (The base copy has no installed dependencies or
-#              build output unless the command creates them: read the red log before trusting it.)
-#   --tests    which changed files count as tests for --red (default: common test file names).
+#   --cmd               the check; its exit code decides. It runs through bash in the worktree.
+#   --base              compare against the merge base with REF (default: the worktree's HEAD, which is
+#                       right for lanes that do not commit).
+#   --allow             files the lane may touch (repeatable). Anything else it touched is reported.
+#   --protect           files the lane must not touch at all (repeatable), e.g. "tests/*" when the
+#                       tests are the spec. A touched protected file fails the check.
+#   --red               red before green: also run the check on the base code plus only the new or
+#                       changed test files. It must FAIL there. A check that passes without the change
+#                       proves nothing about the change. (The base copy has no installed dependencies or
+#                       build output unless the command creates them: read the red log before trusting it.)
+#   --tests             which changed files count as tests for --red (default: common test file names).
+#   --strict-tests      fail with status=policy (exit 3) if any existing test file was modified or deleted.
+#   --allow-test-delete allow deleting an existing test file without failing status=policy (exit 3).
 #
 # First line of the report:
 #   <!-- mmo-check status=pass exit=0 seconds=12 changed=3 outside=0 protected=0 tests_changed=1 deps_changed=0 -->
-# Exit codes: 0 pass | 1 fail (the check failed) | 2 usage | 3 policy (outside or protected files)
+# Exit codes: 0 pass | 1 fail (the check failed) | 2 usage | 3 policy (outside, protected, or test policy)
 #             4 timeout | 5 not-red (the check passes without the change)
 set -uo pipefail
 die() { echo "mmo-check: $*" >&2; exit 2; }
 
-WT=""; CMD=""; BASE=""; OUT=""; T=900; RED=0; ALLOW=(); PROTECT=(); TESTS=()
+PY=""
+for _p in python3 python; do
+  if command -v "$_p" >/dev/null 2>&1 && "$_p" -c 'import sys' >/dev/null 2>&1; then
+    PY="$_p"; break
+  fi
+done
+TIMEOUT_BIN=""
+if command -v timeout >/dev/null 2>&1; then TIMEOUT_BIN="timeout"
+elif command -v gtimeout >/dev/null 2>&1; then TIMEOUT_BIN="gtimeout"
+fi
+run_timed() {
+  local secs="$1" cmd="$2"
+  if [ -n "$TIMEOUT_BIN" ]; then
+    "$TIMEOUT_BIN" -k 10 "$secs" bash -c "$cmd"
+  elif [ -n "$PY" ]; then
+    "$PY" -c '
+import os, signal, subprocess, sys
+t = int(sys.argv[1])
+kw = {"start_new_session": True} if hasattr(os, "killpg") else {}
+p = subprocess.Popen(["bash", "-c", sys.argv[2]], **kw)
+try:
+    rc = p.wait(timeout=t)
+    sys.exit(rc if rc >= 0 else 128 - rc)
+except subprocess.TimeoutExpired:
+    if hasattr(os, "killpg"):
+        try:
+            os.killpg(p.pid, signal.SIGTERM)
+            p.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            os.killpg(p.pid, signal.SIGKILL)
+            p.wait()
+        except OSError:
+            pass
+    else:
+        p.kill()
+        p.wait()
+    sys.exit(124)
+' "$secs" "$cmd"
+  else
+    die "timeout (or gtimeout) or python is required"
+  fi
+}
+
+WT=""; CMD=""; BASE=""; OUT=""; T=900; RED=0; STRICT_TESTS=0; ALLOW_TEST_DELETE=0
+ALLOW=(); PROTECT=(); TESTS=()
 while [ $# -gt 0 ]; do
   case "$1" in
-    -C) WT="$2"; shift 2 ;;
-    --cmd) CMD="$2"; shift 2 ;;
-    --base) BASE="$2"; shift 2 ;;
-    --out) OUT="$2"; shift 2 ;;
-    -t) T="$2"; shift 2 ;;
-    --allow) ALLOW+=("$2"); shift 2 ;;
-    --protect) PROTECT+=("$2"); shift 2 ;;
-    --tests) TESTS+=("$2"); shift 2 ;;
+    -C) [ $# -ge 2 ] || die "-C requires an argument"; WT="$2"; shift 2 ;;
+    --cmd) [ $# -ge 2 ] || die "--cmd requires an argument"; CMD="$2"; shift 2 ;;
+    --base) [ $# -ge 2 ] || die "--base requires an argument"; BASE="$2"; shift 2 ;;
+    --out) [ $# -ge 2 ] || die "--out requires an argument"; OUT="$2"; shift 2 ;;
+    -t) [ $# -ge 2 ] || die "-t requires an argument"; T="$2"; shift 2 ;;
+    --allow) [ $# -ge 2 ] || die "--allow requires an argument"; ALLOW+=("$2"); shift 2 ;;
+    --protect) [ $# -ge 2 ] || die "--protect requires an argument"; PROTECT+=("$2"); shift 2 ;;
+    --tests) [ $# -ge 2 ] || die "--tests requires an argument"; TESTS+=("$2"); shift 2 ;;
     --red) RED=1; shift ;;
+    --strict-tests) STRICT_TESTS=1; shift ;;
+    --allow-test-delete) ALLOW_TEST_DELETE=1; shift ;;
     *) die "unknown option: $1" ;;
   esac
 done
@@ -62,6 +111,16 @@ is_test() {
   if [ ${#TESTS[@]} -gt 0 ]; then matches "$1" "${TESTS[@]}"; return; fi
   [[ "$1" =~ $TEST_RE ]]
 }
+is_test_support() {
+  local b="${1##*/}"
+  case "$b" in
+    conftest.py|test_helper*|*_helper.*) return 0 ;;
+  esac
+  case "$1" in
+    fixtures/*|*/fixtures/*) return 0 ;;
+  esac
+  return 1
+}
 is_manifest() {
   case "${1##*/}" in
     package.json|package-lock.json|pnpm-lock.yaml|yarn.lock|go.mod|go.sum|Cargo.toml|Cargo.lock) return 0 ;;
@@ -72,35 +131,60 @@ is_manifest() {
 }
 
 # What the lane touched: tracked changes since the base, plus new untracked files.
-mapfile -t CHANGED < <( { git -C "$WT" diff --name-only "$MB" 2>/dev/null
-                          git -C "$WT" ls-files --others --exclude-standard 2>/dev/null; } | tr -d '\r' | sort -u )
-OUTSIDE=(); PROT=(); TCH=(); DEPS=()
-for f in "${CHANGED[@]}"; do
+CHANGED=()
+while IFS= read -r f; do
+  [ -n "$f" ] && CHANGED+=("$f")
+done < <( { git -C "$WT" diff --name-only "$MB" 2>/dev/null
+            git -C "$WT" ls-files --others --exclude-standard 2>/dev/null; } | tr -d '\r' | sort -u )
+
+unpinned_commits=""; unpinned_ref=""
+if [ -z "$BASE" ] && [ ${#CHANGED[@]} -eq 0 ]; then
+  cur_branch="$(git -C "$WT" symbolic-ref --short -q HEAD 2>/dev/null || true)"
+  for ref in origin/HEAD main master; do
+    [ "$ref" = "$cur_branch" ] && continue
+    git -C "$WT" rev-parse --verify -q "${ref}^{commit}" >/dev/null 2>&1 || continue
+    ahead="$(git -C "$WT" rev-list --count "${ref}..HEAD" 2>/dev/null || echo 0)"
+    if [ "${ahead:-0}" -gt 0 ]; then
+      unpinned_commits="yes"
+      unpinned_ref="$ref"
+    fi
+    break
+  done
+fi
+
+OUTSIDE=(); PROT=(); RED_FILES=(); DEPS=()
+for f in ${CHANGED[@]+"${CHANGED[@]}"}; do
   [ -n "$f" ] || continue
   if [ ${#ALLOW[@]} -gt 0 ] && ! matches "$f" "${ALLOW[@]}"; then OUTSIDE+=("$f"); fi
   if [ ${#PROTECT[@]} -gt 0 ] && matches "$f" "${PROTECT[@]}"; then PROT+=("$f"); fi
-  if is_test "$f"; then TCH+=("$f"); fi
+  if is_test "$f" || is_test_support "$f"; then RED_FILES+=("$f"); fi
   if is_manifest "$f"; then DEPS+=("$f"); fi
 done
-# Existing tests the lane changed or deleted (new test files are fine; weakened ones are not).
-TWEAK=()
+# Existing tests the lane changed or deleted (new test files are fine; weakened/deleted ones are flagged).
+TWEAK=(); DELETED_TESTS=()
 while IFS=$'\t' read -r st f _; do
   [ -n "${f:-}" ] || continue
   case "$st" in A*) continue ;; esac
-  if is_test "$f"; then TWEAK+=("$st $f"); fi
-done < <(git -C "$WT" diff --name-status "$MB" 2>/dev/null | tr -d '\r')
+  if is_test "$f"; then
+    TWEAK+=("$st $f")
+    case "$st" in D*) DELETED_TESTS+=("$f") ;; esac
+  fi
+done < <(git -C "$WT" diff --no-renames --name-status "$MB" 2>/dev/null | tr -d '\r')
 
 start=$(date +%s)
-( cd "$WT" && timeout -k 10 "$T" bash -c "$CMD" ) < /dev/null > "$LOG" 2>&1; green=$?
+( cd "$WT" && run_timed "$T" "$CMD" ) < /dev/null > "$LOG" 2>&1; green=$?
 
 red=""
 if [ $RED -eq 1 ] && [ $green -eq 0 ]; then
   if git -C "$WT" worktree add -q --detach "$TMP/red" "$MB" 2> "$REDLOG"; then
-    for f in "${TCH[@]}"; do
-      [ -f "$WT/$f" ] || continue
-      mkdir -p "$TMP/red/$(dirname "$f")" && cp "$WT/$f" "$TMP/red/$f"
+    for f in ${RED_FILES[@]+"${RED_FILES[@]}"}; do
+      if [ -f "$WT/$f" ]; then
+        mkdir -p "$TMP/red/$(dirname "$f")" && cp "$WT/$f" "$TMP/red/$f"
+      else
+        rm -f "$TMP/red/$f"
+      fi
     done
-    ( cd "$TMP/red" && timeout -k 10 "$T" bash -c "$CMD" ) < /dev/null > "$REDLOG" 2>&1; red=$?
+    ( cd "$TMP/red" && run_timed "$T" "$CMD" ) < /dev/null > "$REDLOG" 2>&1; red=$?
     git -C "$WT" worktree remove --force "$TMP/red" 2>/dev/null
   else
     red=skipped
@@ -108,10 +192,14 @@ if [ $RED -eq 1 ] && [ $green -eq 0 ]; then
 fi
 secs=$(( $(date +%s) - start ))
 
+test_policy_fail=0
+if [ ${#DELETED_TESTS[@]} -gt 0 ] && [ $ALLOW_TEST_DELETE -eq 0 ]; then test_policy_fail=1; fi
+if [ $STRICT_TESTS -eq 1 ] && [ ${#TWEAK[@]} -gt 0 ]; then test_policy_fail=1; fi
+
 status=pass; rc=0
 if [ $green -eq 124 ] || [ $green -eq 137 ]; then status=timeout; rc=4
 elif [ $green -ne 0 ]; then status=fail; rc=1
-elif [ ${#PROT[@]} -gt 0 ] || [ ${#OUTSIDE[@]} -gt 0 ]; then status=policy; rc=3
+elif [ ${#PROT[@]} -gt 0 ] || [ ${#OUTSIDE[@]} -gt 0 ] || [ $test_policy_fail -eq 1 ]; then status=policy; rc=3
 elif [ "$red" = 0 ]; then status=not-red; rc=5
 fi
 
@@ -120,15 +208,24 @@ list() { # title, items...
   echo "$1"; shift; printf '  %s\n' "$@"
 }
 report() {
-  echo "<!-- mmo-check status=$status exit=$green seconds=$secs changed=${#CHANGED[@]} outside=${#OUTSIDE[@]} protected=${#PROT[@]} tests_changed=${#TWEAK[@]} deps_changed=${#DEPS[@]}${red:+ red_exit=$red} -->"
+  echo "<!-- mmo-check status=$status exit=$green seconds=$secs changed=${#CHANGED[@]} outside=${#OUTSIDE[@]} protected=${#PROT[@]} tests_changed=${#TWEAK[@]} deps_changed=${#DEPS[@]}${red:+ red_exit=$red}${unpinned_commits:+ unpinned_commits=$unpinned_commits} -->"
   echo "check: $CMD"
-  list "PROTECTED files touched (reject):" "${PROT[@]}"
-  list "Files outside the allowed list (reject or justify):" "${OUTSIDE[@]}"
-  list "Existing tests changed or deleted (read these hunks first):" "${TWEAK[@]}"
-  list "Dependency manifests changed:" "${DEPS[@]}"
+  if [ -n "$unpinned_commits" ]; then
+    echo "WARNING: --base was not passed and this branch has commits ahead of $unpinned_ref; pass --base $unpinned_ref so committed edits are checked."
+  fi
+  list "PROTECTED files touched (reject):" ${PROT[@]+"${PROT[@]}"}
+  list "Files outside the allowed list (reject or justify):" ${OUTSIDE[@]+"${OUTSIDE[@]}"}
+  if [ ${#DELETED_TESTS[@]} -gt 0 ] && [ $ALLOW_TEST_DELETE -eq 0 ]; then
+    list "Existing tests DELETED (rejected; pass --allow-test-delete if intentional):" ${DELETED_TESTS[@]+"${DELETED_TESTS[@]}"}
+  fi
+  if [ $STRICT_TESTS -eq 1 ] && [ ${#TWEAK[@]} -gt 0 ]; then
+    echo "STRICT TESTS (--strict-tests): existing tests were modified or deleted."
+  fi
+  list "Existing tests changed or deleted (read these hunks first):" ${TWEAK[@]+"${TWEAK[@]}"}
+  list "Dependency manifests changed:" ${DEPS[@]+"${DEPS[@]}"}
   if [ "$red" = 0 ]; then echo "NOT RED: the check also passes on the base code with the new tests. It does not test this change."; fi
   if [ "$red" = skipped ]; then echo "red run skipped: could not create the base worktree"; fi
-  list "Changed files:" "${CHANGED[@]}"
+  list "Changed files:" ${CHANGED[@]+"${CHANGED[@]}"}
   echo "--- last lines of the check output"
   tail -n 40 "$LOG"
   if [ -n "$red" ] && [ "$red" != 0 ] && [ "$red" != skipped ]; then
@@ -138,8 +235,18 @@ report() {
 }
 if [ -n "${MMO_LOG:-}" ]; then
   mkdir -p "$(dirname "$MMO_LOG")" 2>/dev/null
-  printf '{"ts":"%s","kind":"check","status":"%s","seconds":%s,"task":"%s"}
-'     "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$status" "$secs" "${MMO_TASK:-}" >> "$MMO_LOG"
+  if [ -n "$PY" ]; then
+    "$PY" -c '
+import datetime, json, sys
+print(json.dumps({
+    "ts": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    "kind": "check",
+    "status": sys.argv[1],
+    "seconds": int(sys.argv[2]),
+    "task": sys.argv[3],
+}, separators=(",", ":")))
+' "$status" "$secs" "${MMO_TASK:-}" >> "$MMO_LOG"
+  fi
 fi
 if [ -n "$OUT" ]; then mkdir -p "$(dirname "$OUT")"; report > "$OUT"; else report; fi
 echo "mmo-check: $status (exit $green) in ${secs}s${OUT:+ ($OUT)}" >&2
