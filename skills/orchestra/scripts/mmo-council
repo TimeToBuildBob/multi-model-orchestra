@@ -3,7 +3,7 @@
 # and hand back anonymized answers for the orchestrator to judge.
 #
 #   mmo-council --question FILE --outdir DIR [-C DIR] [-t SECONDS]
-#               [--lane provider:model] [--lane provider:model] ...
+#               [--lane provider[:model]]... [--roster [FILE]] [--min-answers N]
 #
 # Default panel: codex:gpt-6-astra  kimi:kimi-code/k3.1-pro  deepseek:deepseek/deepseek-v4-pro
 # Writes DIR/answer-A.md, answer-B.md, ... (shuffled, no model names inside),
@@ -12,58 +12,183 @@
 # A failed or timed-out lane is reported as failed. It is never counted as agreement.
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-Q=""; OUTDIR=""; WD="$PWD"; T=600; LANES=()
+PY="$(command -v python3 || command -v python || true)"
+RUNNER="${MMO_RUN:-$HERE/mmo-run}"
+Q=""; OUTDIR=""; WD="$PWD"; T=600; LANES=(); USE_ROSTER=0; ROSTER_FILE=".mmo/roster.json"; MIN_ANSWERS=""
+need_arg() { [ "$1" -ge 2 ] || { echo "mmo-council: $2 requires an argument" >&2; exit 2; }; }
 while [ $# -gt 0 ]; do
   case "$1" in
-    --question) Q="$2"; shift 2 ;;
-    --outdir) OUTDIR="$2"; shift 2 ;;
-    -C) WD="$2"; shift 2 ;;
-    -t) T="$2"; shift 2 ;;
-    --lane) LANES+=("$2"); shift 2 ;;
+    --question) need_arg $# "$1"; Q="$2"; shift 2 ;;
+    --outdir) need_arg $# "$1"; OUTDIR="$2"; shift 2 ;;
+    -C) need_arg $# "$1"; WD="$2"; shift 2 ;;
+    -t) need_arg $# "$1"; T="$2"; shift 2 ;;
+    --lane) need_arg $# "$1"; LANES+=("$2"); shift 2 ;;
+    --roster)
+      USE_ROSTER=1
+      if [ $# -ge 2 ] && [ -n "$2" ] && [[ "$2" != -* ]]; then
+        ROSTER_FILE="$2"; shift 2
+      else
+        ROSTER_FILE=".mmo/roster.json"; shift
+      fi
+      ;;
+    --min-answers) need_arg $# "$1"; MIN_ANSWERS="$2"; shift 2 ;;
     *) echo "mmo-council: unknown option $1" >&2; exit 2 ;;
   esac
 done
-[ -s "$Q" ] && [ -n "$OUTDIR" ] || { echo "usage: mmo-council --question FILE --outdir DIR [--lane provider:model ...]" >&2; exit 2; }
-[ ${#LANES[@]} -eq 0 ] && LANES=(codex:gpt-6-astra kimi:kimi-code/k3.1-pro deepseek:deepseek/deepseek-v4-pro)
+[ -s "$Q" ] && [ -n "$OUTDIR" ] || { echo "usage: mmo-council --question FILE --outdir DIR [--lane provider[:model] ...] [--roster [FILE]] [--min-answers N]" >&2; exit 2; }
+if [ -n "$MIN_ANSWERS" ]; then
+  case "$MIN_ANSWERS" in *[!0-9]*|"") echo "mmo-council: --min-answers takes a whole number" >&2; exit 2 ;; esac
+fi
+
+if [ ${#LANES[@]} -eq 0 ]; then
+  if [ "$USE_ROSTER" -eq 1 ]; then
+    [ -n "$PY" ] || { echo "mmo-council: python is required for --roster" >&2; exit 2; }
+    if [ ! -f "$ROSTER_FILE" ]; then
+      echo "mmo-council: roster file not found: $ROSTER_FILE" >&2
+      exit 3
+    fi
+    roster_out="$("$PY" - "$ROSTER_FILE" <<'PY'
+import json, os, re, sys
+
+path = sys.argv[1]
+if os.name == "nt" and re.match(r"^/[a-zA-Z]/", path):
+    path = path[1].upper() + ":" + path[2:]
+try:
+    with open(path, encoding="utf-8") as f:
+        roster = json.load(f)
+except (OSError, ValueError) as e:
+    sys.stderr.write("mmo-council: failed to read roster %s: %s\n" % (path, e))
+    sys.exit(3)
+
+tiers = ("strong", "middle", "opinion", "cheap")
+tier_rank = {t: i for i, t in enumerate(tiers)}
+
+def pass_rate(r):
+    p = r.get("pass")
+    if not p or "/" not in str(p):
+        return -1.0
+    a, b = str(p).split("/", 1)
+    try:
+        return int(a) / float(b)
+    except (ValueError, ZeroDivisionError):
+        return -1.0
+
+candidates = [
+    r for r in roster.get("lanes", [])
+    if r.get("ready")
+    and r.get("kind") != "subagent"
+    and r.get("lane") != "subagent"
+    and r.get("tier") in tier_rank
+]
+candidates.sort(key=lambda r: (tier_rank[r["tier"]], -pass_rate(r)))
+
+picked, seen_families = [], set()
+for r in candidates:
+    fam = r.get("family") or ""
+    fam_key = ("any", r.get("lane")) if fam in ("", "any") else fam
+    if fam_key in seen_families:
+        continue
+    seen_families.add(fam_key)
+    lane = r["lane"]
+    model = r.get("model") or ""
+    picked.append(("%s:%s" % (lane, model)) if model else lane)
+    if len(picked) == 3:
+        break
+
+for p in picked:
+    print(p)
+PY
+)" || exit $?
+    while IFS= read -r line; do
+      line="${line%$'\r'}"
+      [ -n "$line" ] && LANES+=("$line")
+    done <<< "$roster_out"
+    if [ ${#LANES[@]} -eq 0 ]; then
+      echo "mmo-council: no eligible ready lanes in roster $ROSTER_FILE" >&2
+      exit 3
+    fi
+  else
+    LANES=(codex:gpt-6-astra kimi:kimi-code/k3.1-pro deepseek:deepseek/deepseek-v4-pro)
+  fi
+fi
+
+if [ -z "$MIN_ANSWERS" ]; then
+  if [ ${#LANES[@]} -ge 2 ]; then MIN_ANSWERS=2; else MIN_ANSWERS=1; fi
+fi
+
 mkdir -p "$OUTDIR/.raw"
 
 # Each panelist answers on its own; nobody sees the others.
 pids=()
 for i in "${!LANES[@]}"; do
-  prov="${LANES[$i]%%:*}"; model="${LANES[$i]#*:}"
-  "$HERE/mmo-run" "$prov" -m "$model" -e high --mode ro -C "$WD" -t "$T" \
-    --brief "$Q" --out "$OUTDIR/.raw/$i.md" 2>>"$OUTDIR/.raw/log.txt" &
+  [ "$i" -gt 0 ] && sleep 1   # two lanes on one CLI started in the same second can trip over its session storage
+  prov="${LANES[$i]%%:*}"
+  [ "$prov" != "${LANES[$i]}" ] && model="${LANES[$i]#*:}" || model=""
+  cmd=("$RUNNER" "$prov")
+  [ -n "$model" ] && cmd+=(-m "$model")
+  cmd+=(-e high --mode ro -C "$WD" -t "$T" --brief "$Q" --out "$OUTDIR/.raw/$i.md")
+  "${cmd[@]}" 2>>"$OUTDIR/.raw/log.txt" &
   pids+=($!)
-  sleep 1   # two lanes on one CLI started in the same second can trip over its session storage
 done
 codes=()
 for p in "${pids[@]}"; do wait "$p"; codes+=($?); done
 
 # Shuffle the letters so position does not hint at the model. Seeded by the question
 # file's content, so the same question gives the same mapping (reproducible).
-seed=$(cksum < "$Q" | cut -d' ' -f1)
-letters=(A B C D E F G H)
+seed=$(cksum < "$Q" | awk '{print $1}')
+ALPHABET=(A B C D E F G H I J K L M N O P Q R S T U V W X Y Z)
+lane_label() {
+  local idx="$1"
+  if [ "$idx" -lt 26 ]; then
+    echo "${ALPHABET[$idx]}"
+  else
+    echo "L$((idx + 1))"
+  fi
+}
 order=($(for i in "${!LANES[@]}"; do echo "$(( (i * 7919 + seed) % 104729 )) $i"; done | sort -n | cut -d' ' -f2))
 : > "$OUTDIR/key.txt"; : > "$OUTDIR/status.txt"
 okn=0
 for k in "${!order[@]}"; do
-  i="${order[$k]}"; L="${letters[$k]}"
+  i="${order[$k]}"; L="$(lane_label "$k")"
   echo "$L = ${LANES[$i]}" >> "$OUTDIR/key.txt"
   if [ "${codes[$i]}" -eq 0 ]; then
     tail -n +2 "$OUTDIR/.raw/$i.md" > "$OUTDIR/answer-$L.md"; echo "$L ok" >> "$OUTDIR/status.txt"; okn=$((okn+1))
   else
-    st=$(head -1 "$OUTDIR/.raw/$i.md" | sed -n 's/.*status=\([a-z]*\).*/\1/p')
+    st=""
+    [ -f "$OUTDIR/.raw/$i.md" ] && st=$(head -1 "$OUTDIR/.raw/$i.md" | sed -n 's/.*status=\([a-z]*\).*/\1/p')
     echo "$L FAILED (${st:-error}) - not an answer, not a vote" >> "$OUTDIR/status.txt"
   fi
 done
 # Second reading order for the judge: the answer read first gets a head start.
 : > "$OUTDIR/order-reversed.txt"
 for ((k=${#order[@]}-1; k>=0; k--)); do
-  [ -f "$OUTDIR/answer-${letters[$k]}.md" ] && echo "answer-${letters[$k]}.md" >> "$OUTDIR/order-reversed.txt"
+  L="$(lane_label "$k")"
+  [ -f "$OUTDIR/answer-$L.md" ] && echo "answer-$L.md" >> "$OUTDIR/order-reversed.txt"
 done
 if [ -n "${MMO_LOG:-}" ]; then
-  printf '{"ts":"%s","kind":"council","lanes":%s,"answered":%s,"task":"%s"}\n' \
-    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${#LANES[@]}" "$okn" "${MMO_TASK:-}" >> "$MMO_LOG"
+  if [ -n "$PY" ]; then
+    mkdir -p "$(dirname "$MMO_LOG")" 2>/dev/null || true
+    "$PY" - "$MMO_LOG" "${#LANES[@]}" "$okn" "${MMO_TASK:-}" <<'PY'
+import datetime, json, os, re, sys
+path, lanes, answered, task = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
+if os.name == "nt" and re.match(r"^/[a-zA-Z]/", path):
+    path = path[1].upper() + ":" + path[2:]
+ev = {
+    "ts": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    "kind": "council",
+    "lanes": lanes,
+    "answered": answered,
+    "task": task,
+}
+with open(path, "a", encoding="utf-8", newline="\n") as f:
+    f.write(json.dumps(ev, separators=(",", ":")) + "\n")
+PY
+  fi
 fi
 echo "mmo-council: $okn of ${#LANES[@]} panelists answered; see $OUTDIR/status.txt" >&2
-[ $okn -gt 0 ] || exit 3
+if [ "$okn" -lt "$MIN_ANSWERS" ] || [ "$okn" -eq 0 ]; then
+  warn="fewer than $MIN_ANSWERS panelists answered; not a valid council"
+  echo "$warn" >> "$OUTDIR/status.txt"
+  echo "mmo-council: $warn" >&2
+  exit 3
+fi
