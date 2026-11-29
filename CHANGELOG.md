@@ -5,6 +5,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+- **Anthropic overload is a limit, not a failure** by @yogeshchoudhary555 (#15): `overloaded_error` now
+  classifies as `limit`. A bare 529 does not, so a number in the output cannot fake one.
 - **gptme lane run for real** by @TimeToBuildBob (#14): read-only passes `-t read`, the lane is marked run
   2026-11-29. The throwaway worktree stays as the second guard, and the parser drops a reasoning model's
   `<think>` block and the closing `@complete` line.

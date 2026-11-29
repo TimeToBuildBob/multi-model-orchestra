@@ -55,10 +55,14 @@ check "gemini resource exhausted" limit gemini "$T/brief" "$T/e11"
 
 printf 'Error: invalid_api_key provided for provider
 ' > "$T/e12"
-printf 'Error: {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}} 529\n' > "$T/e12a"
-check "anthropic overloaded_error" limit claude "$T/brief" "$T/e12a"
-
 check "invalid_api_key auth error" auth codex "$T/brief" "$T/e12"
+
+printf 'API Error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}
+' > "$T/e12a"
+check "anthropic overloaded_error" limit claude "$T/brief" "$T/e12a"
+printf 'Traceback: failed at build.py line 529
+' > "$T/e12b"
+check "a lone 529 is not a limit" failed claude "$T/brief" "$T/e12b"
 
 # A looser key phrase must not win over a message that is really about the model or the quota.
 printf 'HTTP 404 x: The model foo does not exist or your API key is missing access
